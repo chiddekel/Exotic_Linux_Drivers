@@ -223,6 +223,7 @@ int main(int argc, char **argv)
 	next = strtok(plan, " ");
 	child = fork();
 	if (!child) {
+		iopl(0);	/* map_card() raised it; DOSEMU needs cli, sti, in and out to fault */
 		setsid();
 		execvp(argv[4], argv + 4);
 		_exit(127);
