@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: GPL-2.0 OR MIT
+ * S3 ViRGE 86C325 registers used by this project. See docs/registers.md. */
+#ifndef VS3D_REGS_H
+#define VS3D_REGS_H
+
+#define MM_OFFSET 0x1000000	/* new MMIO window inside BAR0 */
+
+#define SUBSYS 0x8504		/* status when read, clear and enable when written */
+#define  ST_VSY (1u << 0)
+#define  ST_3DD (1u << 1)
+#define  ST_CDD (1u << 5)
+#define  ST_ALL 0x7fu
+#define  ST_SLOTS(v) (((v) >> 8) & 31)
+#define  ST_IDLE (1u << 13)
+#define  EN_VSY (1u << 8)
+#define  EN_3DD (1u << 9)
+#define  EN_CDD (1u << 12)
+#define  S3D_ENABLE (1u << 14)
+#define  S3D_RESET (2u << 14)
+#define CDMA_BASE 0x8590
+#define  CDMA_64K (1u << 1)
+#define CDMA_WRITE 0x8594
+#define  CDMA_WPU (1u << 16)
+#define CDMA_READ 0x8598
+#define CDMA_ENABLE 0x859c
+
+#define ENGINE_FIRST 0xa000	/* 2D and 3D engine: patterns, blits, lines, triangles */
+#define ENGINE_LAST 0xb57c
+#define BLT_CMD_SET 0xa500
+#define  BLT_AUTOEXEC 1u		/* starts at BLT_DEST_XY instead of BLT_CMD_SET */
+#define  BLT_MONO (1u << 6)
+#define  BLT_FROM_CPU (1u << 7)
+#define BLT_SIZE 0xa504		/* width - 1, height */
+#define BLT_DEST_XY 0xa50c
+#define LINE_CMD_SET 0xa900
+#define POLY_CMD_SET 0xad00
+
+#define Z_BASE 0xb4d4
+#define DEST_BASE 0xb4d8
+#define CLIP_L_R 0xb4dc
+#define CLIP_T_B 0xb4e0
+#define DEST_SRC_STR 0xb4e4
+#define Z_STRIDE 0xb4e8
+#define TEX_BASE 0xb4ec
+#define TEX_BDR_CLR 0xb4f0
+#define CMD_SET 0xb500
+#define TBV 0xb504
+#define TBU 0xb508
+#define TDVDX 0xb51c		/* TDUDX, TDDDY, TDVDY, TDUDY, TDS, TVS, TUS follow */
+#define TUS 0xb538
+#define TDGDX_DBDX 0xb53c	/* AR/X, GB/Y, AR/Y, GB start, AR start follow */
+#define TAS_RS 0xb550
+#define TDXDY12 0xb560
+#define TXEND12 0xb564
+#define TDXDY01 0xb568
+#define TXEND01 0xb56c
+#define TDXDY02 0xb570
+#define TXS 0xb574
+#define TYS 0xb578
+#define TY01_Y12 0xb57c		/* executes the triangle */
+
+/* 3D, no Z, texture wrap, hardware clipping, autoexecute, ZRGB1555 destination */
+#define CMD_COMMON (1u << 31 | 3u << 24 | 1u << 26 | 1u << 2 | 1u << 1 | 1u)
+#define CMD_FLAT (CMD_COMMON | 0u << 27)
+/* unlit, decal, nearest, 128x128, ARGB1555 */
+#define CMD_TEX (CMD_COMMON | 2u << 27 | 2u << 15 | 4u << 12 | 7u << 8 | 2u << 5)
+/* the same, multiplied by the Gouraud colour */
+#define CMD_LIT (CMD_COMMON | 1u << 27 | 1u << 15 | 4u << 12 | 7u << 8 | 2u << 5)
+#define CMD_NOP (15u << 27 | 1u << 31)
+
+#define PKT(reg, n) (((unsigned)(reg) >> 2) << 16 | (unsigned)(n))
+#define PKT_REG(h) (((h) >> 16 & 0x3fff) << 2)
+#define PKT_LEN(h) ((h) & 0xffff)
+/* The picture of a blit "from the CPU", which the card then reads itself (sec. 15.6.2). */
+#define PKT_IMAGE_BIT (1u << 31)
+#define PKT_IMAGE(n) (PKT_IMAGE_BIT | (unsigned)(n))
+
+#endif

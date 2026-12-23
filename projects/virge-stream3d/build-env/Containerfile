@@ -1,0 +1,7 @@
+# Build environment for the kernel module and guest programs: Debian 7, i386, Linux 3.2.
+FROM docker.io/debian/eol:wheezy
+ENV DEBIAN_FRONTEND=noninteractive
+RUN printf 'deb http://archive.debian.org/debian wheezy main\ndeb http://archive.debian.org/debian-security wheezy/updates main\n' > /etc/apt/sources.list \
+ && printf 'Acquire::Check-Valid-Until "false";\nAPT::Install-Recommends "false";\n' > /etc/apt/apt.conf.d/99archive \
+ && apt-get update && apt-get install -y gcc make libc6-dev linux-headers-3.2.0-4-486 \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*

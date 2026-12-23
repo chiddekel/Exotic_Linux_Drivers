@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0
+/* No kernel calls here: tests/host.c compiles this file on the development machine. */
+#include "vs3d_core.h"
+
+static int fail(struct vs3d_check *c, __u32 code, __u32 dword, __u32 reg, __u32 value,
+		__u32 min, __u32 max)
+{
+	c->code = code;
+	c->dword = dword;
+	c->reg = reg;
+	c->value = value;
+	c->min = min;
+	c->max = max;
+	return -1;
+}
+
+int vs3d_validate(const __u32 *cmd, __u32 n, struct vs3d_check *c)
+{
+	__u32 pos = 0, set = 0, tex = 0, tex_ok = 0, tys = 0, tys_ok = 0;
+
+	c->code = VS3D_E_NONE;
+	c->triangles = 0;
+	c->textures = 0;
+	while (pos < n) {
+		__u32 h = cmd[pos], reg = PKT_REG(h), len = PKT_LEN(h), i;
+
+		/* Two registers at least, so that vs3d_ring_fill() can always split. */
+		if ((h & 0xc0000000) || len < 2 || len > VS3D_MAX_PACKET)
+			return fail(c, VS3D_E_HEADER, pos, reg, h, 0, 0);
+		if (len > n - pos - 1)
+			return fail(c, VS3D_E_TRUNCATED, pos, reg, len, 0, n - pos - 1);
+		for (i = pos + 1; i <= pos + len; i++, reg += 4) {
+			__u32 v = cmd[i];
+
+			switch (reg) {
+			case TEX_BASE:
+				if (v < VS3D_TEX_BASE || v > VS3D_VRAM_BYTES - VS3D_TEX_BYTES ||
+				    (v & (VS3D_TEX_BYTES - 1)))
+					return fail(c, VS3D_E_VALUE, i, reg, v, VS3D_TEX_BASE,
+						    VS3D_VRAM_BYTES - VS3D_TEX_BYTES);
+				tex = (v - VS3D_TEX_BASE) / VS3D_TEX_BYTES;
+				tex_ok = 1;
+				break;
+			case CMD_SET:
+				if (v != CMD_FLAT && v != CMD_TEX && v != CMD_LIT)
+					return fail(c, VS3D_E_VALUE, i, reg, v, CMD_FLAT, CMD_TEX);
+				set = v;
+				break;
+			case TBV:
+			case TBU:
+				if (v)
+					return fail(c, VS3D_E_VALUE, i, reg, v, 0, 0);
+				break;
+			case TEX_BDR_CLR:
+			case TDXDY12:
+			case TDXDY01:
+			case TDXDY02:
+				break;
+			case TXEND12:
+			case TXEND01:
+			case TXS:
+				/* S11.20, "S must be 0" (sec. 19) */
+				if (v >> 31)
+					return fail(c, VS3D_E_VALUE, i, reg, v, 0, 0x7fffffff);
+				break;
+			case TYS:
+				if (v >= VS3D_HEIGHT)
+					return fail(c, VS3D_E_VALUE, i, reg, v, 0, VS3D_HEIGHT - 1);
+				tys = v;
+				tys_ok = 1;
+				break;
+			case TY01_Y12: {
+				__u32 lines = (v >> 16 & 0x7ff) + (v & 0x7ff);
+
+				if (v & 0x7800f800)
+					return fail(c, VS3D_E_VALUE, i, reg, v, 0, 0x87ff07ff);
+				if (!set || !tys_ok || (set != CMD_FLAT && !tex_ok))
+					return fail(c, VS3D_E_STATE, i, reg, v, 0, 0);
+				/* Drawn upwards from TYS. */
+				if (!lines || lines > tys + 1)
+					return fail(c, VS3D_E_LINES, i, reg, lines, 1, tys + 1);
+				if (set != CMD_FLAT)
+					c->textures |= 1ull << tex;
+				c->triangles++;
+				break;
+			}
+			default:
+				if ((reg >= TDVDX && reg <= TUS) || (reg >= TDGDX_DBDX && reg <= TAS_RS))
+					break;
+				return fail(c, VS3D_E_REGISTER, i, reg, v, 0, 0);
+			}
+		}
+		pos += len + 1;
+	}
+	return 0;
+}
+
+/* Dwords of picture that a blit from the CPU takes, or -1 if this one is not supported. */
+static int image_dwords(__u32 cmd, __u32 size)
+{
+	__u32 width = (size >> 16 & 0x7ff) + 1, height = size & 0x7ff;
+	__u32 bytes = (cmd >> 2 & 7) + 1, align = 1u << (cmd >> 10 & 3);
+
+	if ((cmd >> 27 & 15) || bytes > 3 || align > 4 || (cmd >> 12 & 3))
+		return -1;
+	bytes = cmd & BLT_MONO ? (width + 7) / 8 : width * bytes;
+	return (((bytes + align - 1) & ~(align - 1)) * height + 3) / 4;
+}
+
+int vs3d_validate_guest(const __u32 *cmd, __u32 n, struct vs3d_check *c)
+{
+	__u32 pos = 0, blt = 0, size = 0, image = 0;
+	int have_size = 0;
+
+	c->code = VS3D_E_NONE;
+	c->triangles = 0;
+	c->textures = 0;
+	while (pos < n) {
+		__u32 h = cmd[pos], reg = PKT_REG(h), len = PKT_LEN(h), i;
+
+		if (h & PKT_IMAGE_BIT) {
+			if (h != PKT_IMAGE(len) || !len || len > VS3D_MAX_IMAGE_PACKET || len > image)
+				return fail(c, VS3D_E_HEADER, pos, 0, h, 1, image);
+			if (len > n - pos - 1)
+				return fail(c, VS3D_E_TRUNCATED, pos, 0, len, 0, n - pos - 1);
+			image -= len;
+			pos += len + 1;
+			continue;
+		}
+		if (image || (h & 0xc0000000) || len < 2 || len > VS3D_MAX_PACKET)
+			return fail(c, VS3D_E_HEADER, pos, reg, h, 0, 0);
+		if (len > n - pos - 1)
+			return fail(c, VS3D_E_TRUNCATED, pos, reg, len, 0, n - pos - 1);
+		for (i = pos + 1; i <= pos + len; i++, reg += 4) {
+			if (image)		/* a register write between the blit and its picture */
+				return fail(c, VS3D_E_VALUE, i, reg, cmd[i], 0, 0);
+			if (reg < ENGINE_FIRST || reg > ENGINE_LAST)
+				return fail(c, VS3D_E_REGISTER, i, reg, cmd[i], 0, 0);
+			/* the 2D line and polygon commands share their register with the blit */
+			if ((reg == LINE_CMD_SET || reg == POLY_CMD_SET) && (cmd[i] & BLT_FROM_CPU))
+				return fail(c, VS3D_E_VALUE, i, reg, cmd[i], 0, 0);
+			c->triangles += reg == TY01_Y12;
+			if (reg == BLT_SIZE) {
+				size = cmd[i];
+				have_size = 1;
+			}
+			if (reg == BLT_CMD_SET)
+				blt = cmd[i];
+			if ((blt & BLT_FROM_CPU) &&
+			    reg == (blt & BLT_AUTOEXEC ? BLT_DEST_XY : BLT_CMD_SET)) {
+				int dwords = have_size ? image_dwords(blt, size) : -1;
+
+				if (dwords < 0)
+					return fail(c, VS3D_E_VALUE, i, reg, cmd[i], 0, 0);
+				image = dwords;
+			}
+		}
+		pos += len + 1;
+	}
+	if (image)
+		return fail(c, VS3D_E_TRUNCATED, n, 0, image, 0, 0);
+	/* The next buffer could start this blit again, without a picture. */
+	if ((blt & BLT_FROM_CPU) && (blt & BLT_AUTOEXEC))
+		return fail(c, VS3D_E_VALUE, n, BLT_CMD_SET, blt, 0, 0);
+	return 0;
+}
+
+/* Equal indices mean empty, so one dword always stays free. A packet never crosses the end:
+ * it is split there, which costs one more header. The space before the end is never left at
+ * one dword, because a header alone is not a packet. */
+__u32 vs3d_ring_fill(struct vs3d_ring *r, __u32 rd, const __u32 *cmd, __u32 pos, __u32 n,
+		     __u32 max)
+{
+	__u32 free = (rd - r->wr - 1) & (r->size - 1), used = 0;
+
+	while (pos < n) {
+		__u32 h = cmd[pos], len = PKT_LEN(h), tail = r->size - r->wr;
+		__u32 image = h & PKT_IMAGE_BIT;
+		__u32 first = len, need = len + 1, i;
+
+		if (len + 1 > tail)
+			first = tail - 1;
+		else if (len + 1 == tail - 1)
+			first = len - 1;
+		if (first != len)
+			need++;
+		if (need > free - used || used + need > max)
+			break;
+		r->mem[r->wr++] = image | PKT(PKT_REG(h), first);
+		for (i = 0; i < first; i++)
+			r->mem[r->wr++] = cmd[pos + 1 + i];
+		r->wr &= r->size - 1;
+		if (first != len) {
+			r->mem[r->wr++] = image | PKT(image ? 0 : PKT_REG(h) + 4 * first, len - first);
+			for (; i < len; i++)
+				r->mem[r->wr++] = cmd[pos + 1 + i];
+			r->wr &= r->size - 1;
+		}
+		used += need;
+		pos += len + 1;
+	}
+	return pos;
+}

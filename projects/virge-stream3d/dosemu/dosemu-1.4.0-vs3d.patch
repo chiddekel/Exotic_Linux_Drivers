@@ -1,0 +1,33 @@
+diff -ru pa/src/plugin/sdl/Makefile pb/src/plugin/sdl/Makefile
+--- pa/src/plugin/sdl/Makefile	2026-12-23 08:18:24.068032658 +0100
++++ pb/src/plugin/sdl/Makefile	2026-12-23 08:18:24.088599391 +0100
+@@ -12,7 +12,7 @@
+ ALL_CPPFLAGS+=$(SDL_CFLAGS)
+ CFILES=
+ ifdef SDL_SUPPORT
+-CFILES=sdl.c keyb_SDL.c mouse_SDL.c snd_o_SDL.c
++CFILES=sdl.c vs3d_out.c keyb_SDL.c mouse_SDL.c snd_o_SDL.c
+ endif
+ 
+ SFILES=
+diff -ru pa/src/plugin/sdl/sdl.c pb/src/plugin/sdl/sdl.c
+--- pa/src/plugin/sdl/sdl.c	2026-12-23 08:18:24.067986912 +0100
++++ pb/src/plugin/sdl/sdl.c	2026-12-23 08:18:24.088495255 +0100
+@@ -34,6 +34,7 @@
+ #include "vgatext.h"
+ #include "render.h"
+ #include "sdl.h"
++#include "vs3d_out.h"
+ #include "keyb_clients.h"
+ #include "dos2linux.h"
+ #include "utilities.h"
+@@ -439,7 +440,8 @@
+     SDL_set_videomode(-1, 0, 0);
+   }
+   if (is_mapped) {
+-    int ret;
++    int ret = vs3d_out_update(&veut);
++    if (ret >= 0) return ret;
+ #ifdef X_SUPPORT
+     if (!use_bitmap_font && vga.mode_class == TEXT)
+       return update_screen(&veut);

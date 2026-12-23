@@ -1,0 +1,234 @@
+--- dosbox-0.74.orig/include/vga.h
++++ dosbox-0.74/include/vga.h
+@@ -449,6 +449,19 @@
+ 
+ extern VGA_Type vga;
+ 
++/* S3 ViRGE, vga_virge.cpp */
++#define VIRGE_REV 0x06
++void VIRGE_Init(void);
++bool VIRGE_Present(void);
++bool VIRGE_Active(void);
++bool VIRGE_AcceptsMode(Bitu mode);
++void VIRGE_Leave(void);
++void VIRGE_Retrace(void);
++void VIRGE_BeforeStart(void);
++bool VIRGE_Write(Bitu port, Bitu val, Bitu len);
++bool VIRGE_Read(Bitu port, Bitu len, Bitu &val);
++bool VIRGE_PciBios(void);
++
+ /* Support for modular SVGA implementation */
+ /* Video mode extra data to be passed to FinishSetMode_SVGA().
+    This structure will be in flux until all drivers (including S3)
+--- dosbox-0.74.orig/include/dosbox.h
++++ dosbox-0.74/include/dosbox.h
+@@ -59,6 +59,7 @@
+ }; 
+ 
+ extern SVGACards svgaCard;
++extern bool virge_machine;
+ extern MachineType machine;
+ extern bool SDLNetInited;
+ 
+--- dosbox-0.74.orig/src/cpu/paging.cpp
++++ dosbox-0.74/src/cpu/paging.cpp
+@@ -646,9 +646,8 @@
+ 
+ #if defined(USE_FULL_TLB)
+ void PAGING_InitTLB(void) {
++	// read[] and write[] are zero from the start; writing that would use 8 MB of real memory.
+ 	for (Bitu i=0;i<TLB_SIZE;i++) {
+-		paging.tlb.read[i]=0;
+-		paging.tlb.write[i]=0;
+ 		paging.tlb.readhandler[i]=&init_page_handler;
+ 		paging.tlb.writehandler[i]=&init_page_handler;
+ 	}
+--- dosbox-0.74.orig/src/cpu/core_dyn_x86.cpp
++++ dosbox-0.74/src/cpu/core_dyn_x86.cpp
+@@ -53,9 +53,9 @@
+ #include "fpu.h"
+ 
+ #define CACHE_MAXSIZE	(4096*3)
+-#define CACHE_TOTAL		(1024*1024*8)
++#define CACHE_TOTAL		(1024*1024*3)
+ #define CACHE_PAGES		(512)
+-#define CACHE_BLOCKS	(64*1024)
++#define CACHE_BLOCKS	(32*1024)
+ #define CACHE_ALIGN		(16)
+ #define DYN_HASH_SHIFT	(4)
+ #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
+--- dosbox-0.74.orig/src/hardware/vga_xga.cpp
++++ dosbox-0.74/src/hardware/vga_xga.cpp
+@@ -1016,6 +1016,7 @@
+ 
+ void XGA_Write(Bitu port, Bitu val, Bitu len) {
+ //	LOG_MSG("XGA: Write to port %x, val %8x, len %x", port,val, len);
++	if (VIRGE_Write(port, val, len)) return;
+ 
+ 	switch(port) {
+ 		case 0x8100:// drawing control: row (low word), column (high word)
+@@ -1170,6 +1171,8 @@
+ }
+ 
+ Bitu XGA_Read(Bitu port, Bitu len) {
++	Bitu virge;
++	if (VIRGE_Read(port, len, virge)) return virge;
+ 	switch(port) {
+ 		case 0x8118:
+ 		case 0x9ae8:
+--- dosbox-0.74.orig/src/hardware/vga_s3.cpp
++++ dosbox-0.74/src/hardware/vga_s3.cpp
+@@ -357,11 +357,11 @@
+ 	case 0x26:
+ 		return ((vga.attr.disabled & 1)?0x00:0x20) | (vga.attr.index & 0x1f);
+ 	case 0x2d:	/* Extended Chip ID (high byte of PCI device ID) */
+-		return 0x88;
++		return VIRGE_Present() ? 0x56 : 0x88;
+ 	case 0x2e:	/* New Chip ID  (low byte of PCI device ID) */
+-		return 0x11;	// Trio64	
++		return VIRGE_Present() ? 0x31 : 0x11;	// ViRGE or Trio64
+ 	case 0x2f:	/* Revision */
+-		return 0x00;	// Trio64 (exact value?)
++		return VIRGE_Present() ? VIRGE_REV : 0x00;	// Trio64 (exact value?)
+ //		return 0x44;	// Trio64 V+
+ 	case 0x30:	/* CR30 Chip ID/REV register */
+ 		return 0xe1;	// Trio+ dual byte
+@@ -513,7 +513,7 @@
+ }
+ 
+ bool SVGA_S3_AcceptsMode(Bitu mode) {
+-	return VideoModeMemSize(mode) < vga.vmemsize;
++	return VideoModeMemSize(mode) < vga.vmemsize && VIRGE_AcceptsMode(mode);
+ }
+ 
+ void SVGA_Setup_S3Trio(void) {
+@@ -531,6 +531,7 @@
+ 	svga.hardware_cursor_active = &SVGA_S3_HWCursorActive;
+ 	svga.accepts_mode = &SVGA_S3_AcceptsMode;
+ 
++	if (virge_machine) VIRGE_Init();
+ 	if (vga.vmemsize == 0)
+ 		vga.vmemsize = 2*1024*1024; // the most common S3 configuration
+ 
+--- dosbox-0.74.orig/src/hardware/vga_draw.cpp
++++ dosbox-0.74/src/hardware/vga_draw.cpp
+@@ -746,6 +746,7 @@
+ static void VGA_DisplayStartLatch(Bitu /*val*/) {
+ 	vga.config.real_start=vga.config.display_start & (vga.vmemwrap-1);
+ 	vga.draw.bytes_skip = vga.config.bytes_skip;
++	VIRGE_Retrace();
+ }
+  
+ static void VGA_PanningLatch(Bitu /*val*/) {
+@@ -783,6 +784,7 @@
+ 		E_Exit("This new machine needs implementation in VGA_VerticalTimer too.");
+ 		break;
+ 	}
++	if (VIRGE_Active()) return;	// the card shows its own memory
+ 	//Check if we can actually render, else skip the rest (frameskip)
+ 	if (!RENDER_StartUpdate())
+ 		return;
+@@ -970,6 +972,7 @@
+ }
+ 
+ void VGA_SetupDrawing(Bitu /*val*/) {
++	VIRGE_Leave();
+ 	if (vga.mode==M_ERROR) {
+ 		PIC_RemoveEvents(VGA_VerticalTimer);
+ 		PIC_RemoveEvents(VGA_PanningLatch);
+--- dosbox-0.74.orig/src/ints/bios.cpp
++++ dosbox-0.74/src/ints/bios.cpp
+@@ -21,6 +21,7 @@
+ #include "dosbox.h"
+ #include "mem.h"
+ #include "bios.h"
++#include "vga.h"
+ #include "regs.h"
+ #include "cpu.h"
+ #include "callback.h"
+@@ -352,6 +353,7 @@
+ 		TandyDAC_Handler(reg_ah);
+ 		break;
+ 	case 0xb1:		/* PCI Bios Calls */
++		if (VIRGE_PciBios()) break;
+ 		LOG(LOG_BIOS,LOG_ERROR)("INT1A:PCI bios call %2X",reg_al);
+ 		CALLBACK_SCF(true);
+ 		break;
+--- dosbox-0.74.orig/src/dosbox.cpp
++++ dosbox-0.74/src/dosbox.cpp
+@@ -46,6 +46,7 @@
+ Config * control;
+ MachineType machine;
+ SVGACards svgaCard;
++bool virge_machine;
+ 
+ /* The whole load of startups for all the subfunctions */
+ void MSG_Init(Section_prop *);
+@@ -295,6 +296,7 @@
+ 	else if (mtype == "ega")      { machine = MCH_EGA; }
+ //	else if (mtype == "vga")          { svgaCard = SVGA_S3Trio; }
+ 	else if (mtype == "svga_s3")       { svgaCard = SVGA_S3Trio; }
++	else if (mtype == "svga_virge")    { svgaCard = SVGA_S3Trio; virge_machine = true; }
+ 	else if (mtype == "vesa_nolfb")   { svgaCard = SVGA_S3Trio; int10.vesa_nolfb = true;}
+ 	else if (mtype == "vesa_oldvbe")   { svgaCard = SVGA_S3Trio; int10.vesa_oldvbe = true;}
+ 	else if (mtype == "svga_et4000")   { svgaCard = SVGA_TsengET4K; }
+@@ -332,7 +334,7 @@
+ 	/* Setup all the different modules making up DOSBox */
+ 	const char* machines[] = {
+ 		"hercules", "cga", "tandy", "pcjr", "ega",
+-		"vgaonly", "svga_s3", "svga_et3000", "svga_et4000",
++		"vgaonly", "svga_s3", "svga_virge", "svga_et3000", "svga_et4000",
+ 		 "svga_paradise", "vesa_nolfb", "vesa_oldvbe", 0 };
+ 	secprop=control->AddSection_prop("dosbox",&DOSBOX_RealInit);
+ 	Pstring = secprop->Add_path("language",Property::Changeable::Always,"");
+@@ -342,6 +344,9 @@
+ 	Pstring->Set_values(machines);
+ 	Pstring->Set_help("The type of machine tries to emulate.");
+ 
++	Pstring = secprop->Add_string("maxmode",Property::Changeable::Always,"none");
++	Pstring->Set_help("svga_virge: largest graphics mode for programs, for example 320x240, or none. Text is not limited.");
++
+ 	Pstring = secprop->Add_path("captures",Property::Changeable::Always,"capture");
+ 	Pstring->Set_help("Directory where things like wave, midi, screenshot get captured.");
+ 
+--- dosbox-0.74.orig/src/gui/sdlmain.cpp
++++ dosbox-0.74/src/gui/sdlmain.cpp
+@@ -435,9 +435,13 @@
+ 		sdl.clip.h=height;
+ 		if (sdl.desktop.fullscreen) {
+ 			if (sdl.desktop.full.fixed) {
+-				sdl.clip.x=(Sint16)((sdl.desktop.full.width-width)/2);
+-				sdl.clip.y=(Sint16)((sdl.desktop.full.height-height)/2);
+-				sdl.surface=SDL_SetVideoMode(sdl.desktop.full.width,sdl.desktop.full.height,bpp,
++				/* svga_virge: the card shows small pictures itself, without scaling. */
++				bool small = virge_machine && width<=320 && height<=240;
++				Bitu full_w = small ? 320 : sdl.desktop.full.width;
++				Bitu full_h = small ? 240 : sdl.desktop.full.height;
++				sdl.clip.x=(Sint16)((full_w-width)/2);
++				sdl.clip.y=(Sint16)((full_h-height)/2);
++				sdl.surface=SDL_SetVideoMode(full_w,full_h,bpp,
+ 					SDL_FULLSCREEN | ((flags & GFX_CAN_RANDOM) ? SDL_SWSURFACE : SDL_HWSURFACE) |
+ 					(sdl.desktop.doublebuf ? SDL_DOUBLEBUF|SDL_ASYNCBLIT : 0) | SDL_HWPALETTE);
+ 				if (sdl.surface == NULL) E_Exit("Could not set fullscreen video mode %ix%i-%i: %s",sdl.desktop.full.width,sdl.desktop.full.height,bpp,SDL_GetError());
+--- dosbox-0.74.orig/src/hardware/Makefile.am
++++ dosbox-0.74/src/hardware/Makefile.am
+@@ -9,7 +9,7 @@
+ libhardware_a_SOURCES = adlib.cpp dma.cpp gameblaster.cpp hardware.cpp iohandler.cpp joystick.cpp keyboard.cpp \
+                         memory.cpp mixer.cpp pcspeaker.cpp pic.cpp sblaster.cpp tandy_sound.cpp timer.cpp \
+ 			vga.cpp vga_attr.cpp vga_crtc.cpp vga_dac.cpp vga_draw.cpp vga_gfx.cpp vga_other.cpp \
+-			vga_memory.cpp vga_misc.cpp vga_seq.cpp vga_xga.cpp vga_s3.cpp vga_tseng.cpp vga_paradise.cpp \
++			vga_memory.cpp vga_misc.cpp vga_seq.cpp vga_xga.cpp vga_s3.cpp vga_virge.cpp vga_tseng.cpp vga_paradise.cpp \
+ 			cmos.cpp disney.cpp gus.cpp mpu401.cpp ipx.cpp ipxserver.cpp dbopl.cpp
+ 
+ 
+--- dosbox-0.74.orig/src/hardware/vga_crtc.cpp
++++ dosbox-0.74/src/hardware/vga_crtc.cpp
+@@ -46,6 +46,8 @@
+ 
+ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
+ //	if (crtc(index)>0x18) LOG_MSG("VGA CRCT write %X to reg %X",val,crtc(index));
++	/* the start of the picture: commands given so far belong to the old one */
++	if (crtc(index)==0x0c || crtc(index)==0x0d || crtc(index)==0x69) VIRGE_BeforeStart();
+ 	switch(crtc(index)) {
+ 	case 0x00:	/* Horizontal Total Register */
+ 		if (crtc(read_only)) break;

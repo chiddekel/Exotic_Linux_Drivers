@@ -1,0 +1,3 @@
+/* Sends a changed picture of a 256 colour mode to the card. Returns 1 if it did, 0 if there was
+ * nothing to send, -1 if SDL has to show this mode. */
+int vs3d_out_update(vga_emu_update_type *veut);

@@ -1,0 +1,2 @@
+obj-m := vs3d.o
+vs3d-y := vs3d_main.o vs3d_core.o vs3d_mode.o vs3d_fb.o

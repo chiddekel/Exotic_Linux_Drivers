@@ -2,9 +2,9 @@
 
 > **A PS1-inspired, memory-bounded 3D graphics stack for legacy S3 ViRGE PCI hardware on Linux.**
 
-![Status: design phase](https://img.shields.io/badge/status-design%20phase-orange)
+![Status: emulator only](https://img.shields.io/badge/status-emulator%20only-orange)
 ![Platform: Linux x86](https://img.shields.io/badge/platform-Linux%20x86-blue)
-![Language: C (planned)](https://img.shields.io/badge/language-C%20%28planned%29-blue)
+![Language: C](https://img.shields.io/badge/language-C-blue)
 ![VRAM budget: 2 MiB](https://img.shields.io/badge/VRAM%20budget-2%20MiB-purple)
 
 ## Why?
@@ -17,7 +17,83 @@ This is not a PlayStation emulator, a Crash Bandicoot port, a modern OpenGL impl
 
 ## Project status
 
-**Design / pre-alpha.** No working 3D driver, supported hardware configuration, benchmark, or playable demo has been demonstrated yet. The architecture and performance targets below are proposals, not measured results.
+**Works in an emulator, never tried on a real card.** The kernel module, the library, the streaming
+engine, the offline world compiler and a small playable level draw correct images in a patched
+86Box. There are no performance results from real hardware, so milestones M0 and M6 stay open; see
+the roadmap.
+
+## Proof of concept
+
+*Same hardware. Different data flow.* Can an unchanged computer draw the same scene faster if only
+the flow of data between CPU, memory, PCI and card is organized differently? Five mechanisms, each
+with its own switch:
+
+| # | Mechanism | Baseline | New |
+|---|---|---|---|
+| 1 | command DMA ring | `submit=paced`: CPU writes registers when the FIFO has room | `submit=dma` |
+| 2 | asynchronous submission | `frames=1` | `frames=2`: prepare one frame while the other is drawn |
+| 3 | texture management | `tex=reload`: upload each texture once per frame | `tex=cache`, `tex=prefetch` |
+| 4 | less waiting | `wait=poll` | `wait=irq` |
+| 5 | overlap of transfer and drawing | `upload=idle` | `upload=overlap` |
+
+`vs3d-bench --list` prints the 15 configurations: BASE, one mechanism added (`+1` to `+5`), all
+(`ALL`), and all but one (`ALL-1` to `ALL-5`). All of them must draw identical bytes.
+
+### Try it
+
+```sh
+make check      # host only: C compiler and Python 3, a few seconds
+make triangle   # builds the module, starts the emulator, draws two triangles
+make walktest   # the playable level, without a player
+make autotest   # all driver tests, normal and slow emulated card
+make soak       # 32,000 frames; takes hours
+```
+
+The last four need podman and the `emulator` directory, by default `../../../emulator`; set
+`VIRGE_EMULATOR_DIR` for another place. `make check` ends with:
+
+```text
+VS3D-RESULT pass=737 fail=0
+...
+VS3D-RESULT pass=1775 fail=0
+report.py: 14 of 14 checks passed
+```
+
+In the guest or on a real machine, as root:
+
+```sh
+modprobe svgalib && insmod ./vs3d.ko
+./vs3d-corridor ALL medium 500
+./vs3d-bench --config ALL-3 --scene medium --runs 10 --out report.json
+```
+
+`demos/triangle.c` is the commented example for the library.
+
+### Decision rule
+
+Fixed before any measurement on a real card. The outcome is the elapsed time of 1,000 frames after
+100 warm-up frames, at least 10 interleaved runs per configuration.
+
+- *Gain*: median at least 5% lower, and the 95% bootstrap interval excludes zero.
+- *Confirmed* for a scene: ALL is a gain against `+3` (texture cache alone) and against BASE.
+- *Rejected*: the whole interval of ALL against `+3` is below 5%. Otherwise *inconclusive*.
+
+`tools/report.py` applies the rule and gives no verdict for emulator reports. An emulator does not
+model PCI transfer cost or fill rate.
+
+### Files
+
+| Path | Content | License |
+|---|---|---|
+| `driver/` | `vs3d.ko` for kernel 3.2: ring, frame queue, validation, mode set, reset | GPL-2.0 |
+| `lib/` | `libvs3d`: triangle setup, texture cache, frames | MIT |
+| `engine/` | visibility, streaming from disk, drawing; the world file format | MIT |
+| `tools/compile.c` | offline world compiler | MIT |
+| `demos/`, `bench/`, `tests/`, `tools/` | examples, game, measurement, host and guest tests, report | MIT |
+| `dosbox/` | patch and ViRGE device for DOSBox 0.74 | GPL-2.0-or-later |
+| `docs/registers.md` | registers, sources, differences between data book and emulator | |
+| `docs/errors.md` | messages, ioctl errors, next steps | |
+| `docs/real-hardware.md` | checklist for the first run on a card | |
 
 ## Design principles
 
@@ -113,57 +189,65 @@ If assets are late, render a resident low-detail or flat-color fallback instead 
 
 The design intentionally borrows principles from console-era engines, not their proprietary code or hardware-specific implementation.
 
-## Proposed API
+## Engine and world compiler
 
-Illustrative interface only; these functions do not exist yet.
+```sh
+make build/level01.v3d                              # on the development machine
+insmod ./vs3d.ko && ./vs3d-walk level01.v3d         # on the machine with the card
+```
+
+Collect the crystals: arrows or WASD to walk and turn, Q and E to step aside, Esc to leave.
+`--auto` plays alone; `--trace FILE` writes a CSV line for each frame (time, triangles, overdraw,
+uploads, texture slots, RAM pages, disk reads).
 
 ```c
-struct vs3d_config cfg = {
-    .width = 320,
-    .height = 240,
-    .vram_limit = 2u * 1024u * 1024u,
-    .depth_buffer = false,
-};
-
-vs3d_init(&cfg);
-vs3d_world_open("level01.v3d");
+struct vs3d *g = vs3d_open(vs3d_config_find("ALL"));
+struct vs3d_world *w = vs3d_world_open(g, "level01.v3d", NULL);
 
 while (running) {
-    vs3d_stream_tick(&camera);
-    vs3d_begin_frame();
-    vs3d_draw_visible(&camera);
-    vs3d_end_frame();
-    vs3d_present();
+    vs3d_stream_tick(w, &camera);       /* what is visible, what to load */
+    vs3d_begin(g);
+    vs3d_draw_visible(w, objects, n);
+    vs3d_end(g);                        /* also shows the frame */
 }
-vs3d_shutdown();
+vs3d_finish(g);
+vs3d_world_close(w);
+vs3d_close(g);
 ```
 
-## Proposed source layout
+**Offline** (`tools/compile.c`): a text map (`demos/level01.map`) becomes sectors of 4x4 cells. For
+each sector the compiler stores a simple and a detailed mesh with 16-bit coordinates, vertex light
+with shadows, its textures, and the set of sectors that can be seen from it. That set can be too
+large but never too small.
 
-```text
-virge-stream3d/
-├── README.md
-├── driver/            # PCI, MMIO, FIFO, triangle setup, VRAM
-├── engine/            # visibility, math, streaming, cache
-├── tools/             # offline world and texture compilers
-├── demos/             # triangle, cube, streamed corridor
-├── tests/             # allocator, command validation, asset parser
-└── docs/              # register notes, design decisions, benchmarks
-```
+**At run time** (`engine/engine.c`):
 
-Only this design document is present initially; the directories above describe the intended implementation.
+- A thread reads meshes and textures into a RAM cache of fixed size (default 96 pages, 3 MiB). It
+  asks for what is in view first, then what a turn would show, then what the next sectors show.
+- The drawing loop never waits for the disk. Until a texture arrives, its average colour is drawn;
+  until a detailed mesh arrives, the simple one, which is always in memory.
+- At most 4 textures are sent to the card per frame, and at most 24 are used in one.
+- Sectors, cells and polygons outside the view are skipped, the rest is cut at the near plane.
+- No depth buffer: in a grid, drawing cells from far to near is always correct.
+
+`make check` compares 250 random views with an independent ray caster (17 million pixels, no wrong
+surface, no hole) and opens 1,500 damaged world files.
+
+Limits: one floor of equal height; walls follow the grid; textures are 128x128 only; textures bend
+on large near polygons, because the card is used without perspective correction. Not done from the
+original design: depth buffer, 400x300, RGB565 and smaller textures, fixed-point math.
 
 ## Roadmap
 
-| Milestone | Acceptance criteria |
-| --- | --- |
-| M0 — Hardware survey | Record PCI IDs, VRAM, CPU, kernel compatibility, register map and safe ownership strategy |
-| M1 — First triangle | Reproducible hardware-rendered flat-color triangle with bounded FIFO waits and verified output |
-| M2 — Texture pipeline | Textured and shaded triangles, validated allocations and synchronized double buffering |
-| M3 — Geometry runtime | Camera transforms, near-plane clipping, culling and deterministic command generation |
-| M4 — Streaming | Traverse sectors larger than available VRAM without out-of-range writes or exceeding the declared cap |
-| M5 — Offline compiler | Generate sector packages, visibility sets, LOD and baked colors from original test assets |
-| M6 — Technology demo | Playable corridor/platformer-style scene with published real-hardware performance and memory traces |
+| Milestone | Acceptance criteria | Status |
+| --- | --- | --- |
+| M0 — Hardware survey | Record PCI IDs, VRAM, CPU, kernel compatibility, register map and safe ownership strategy | registers and ownership done; needs a real card |
+| M1 — First triangle | Reproducible hardware-rendered flat-color triangle with bounded FIFO waits and verified output | done in the emulator |
+| M2 — Texture pipeline | Textured and shaded triangles, validated allocations and synchronized double buffering | done in the emulator |
+| M3 — Geometry runtime | Camera transforms, near-plane clipping, culling and deterministic command generation | done in the emulator |
+| M4 — Streaming | Traverse sectors larger than available VRAM without out-of-range writes or exceeding the declared cap | done in the emulator |
+| M5 — Offline compiler | Generate sector packages, visibility sets, LOD and baked colors from original test assets | done |
+| M6 — Technology demo | Playable corridor/platformer-style scene with published real-hardware performance and memory traces | playable; needs a real card for the results |
 
 ## Testing and benchmarks
 
@@ -203,10 +287,47 @@ Primary chip programming manuals and their revision-specific register definition
 
 ## License and affiliation
 
-This is a proposed subproject of [Exotic_Linux_Drivers](https://github.com/chiddekel/Exotic_Linux_Drivers). Implementation licensing will be documented before source code is added, including separate requirements for any Linux kernel components.
+This is a proposed subproject of [Exotic_Linux_Drivers](https://github.com/chiddekel/Exotic_Linux_Drivers). The kernel module is GPL-2.0, everything else MIT; each file names its license.
 
 Independent research project; not affiliated with S3 Graphics, Sony, Naughty Dog or the Crash Bandicoot franchise. No proprietary game assets are required.
 
 ---
 
 **The objective: make memory a predictable budget, not a limitation that prevents exploring larger 3D worlds on vintage hardware.**
+
+## 2D stream: console and desktop
+
+`insmod vs3d.ko fb=1` (or `modprobe`, with `options vs3d fb=1`) also provides `/dev/fb0`. The text
+console, X (`Driver "fbdev"`) and other framebuffer programs use it. `mode=` selects the first mode,
+for example `mode=1024x768-16@60`; the default is `800x600-16@60`. Formats: 8, 15, 16 and 32 bits.
+
+It follows the rules of the 3D side. Programs draw into a copy of the screen in system memory and
+never wait for the card; a worker sends only the changed pages, up to 50 times a second. While a 3D
+program runs, drawing continues in memory, and the whole screen is sent when it ends.
+
+Not included: 2D acceleration by the S3d engine, OpenGL, video overlay, and 3D inside a window.
+`make fbtest` compares video memory with what was drawn. To unload the module, first leave X and
+detach the console: `echo 0 > /sys/class/vtconsole/vtcon1/bind`.
+
+## DOS programs with 3D: DOSBox
+
+`make dosbox` builds DOSBox 0.74 with a new machine, `machine=svga_virge`. A DOS program finds an
+S3 ViRGE on the PCI bus and writes to its registers as usual. DOSBox collects these writes and gives
+them to `/dev/vs3d`, so the real 3D engine draws the triangles. Everything else is shown through
+`/dev/fb0`. Without `/dev/vs3d` the machine stays a plain S3 Trio64.
+
+The setting `maxmode=320x240` in the `[dosbox]` section hides larger graphics modes from programs.
+
+The driver has a guest mode for this (`VS3D_GUEST_MODE`, `VS3D_GUEST_FLIP`, `mmap`). It checks only
+that the writes go to 2D and 3D engine registers. The program can therefore draw anywhere in video
+memory, and `/dev/vs3d` stays open to root only.
+
+Tested in the emulator with S3's own demos from 1996 (CUBE, STRIP, FAN): 8 to 12 pictures per second
+at 640x480, with about 5 % of the time spent waiting for the card. The limit is the CPU, because
+DOSBox emulates the processor. A game uses the 3D engine only if it was made for S3d.
+
+## 16 MiB of textures on a 2 MiB card
+
+`make streamtest` flies past 512 different textures (16 MiB; the card keeps 48 of them, 1.5 MiB)
+and compares pixels of every texture with the original. To watch it: `vs3d-corridor ALL 16MB 1231`.
+One frame can use at most 24 different textures (768 KiB).

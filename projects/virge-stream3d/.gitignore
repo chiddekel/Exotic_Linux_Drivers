@@ -1,0 +1,10 @@
+/build/
+*.o
+*.ko
+*.mod.c
+.*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+/dosbox/build/
+/dosemu/build/

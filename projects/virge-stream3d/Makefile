@@ -1,0 +1,104 @@
+# ViRGE Stream3D. "make check" needs only a C compiler; the guest targets need podman and
+# the emulator directory (see README.md).
+CFLAGS ?= -O2 -g
+WARN = -Wall -Wextra -Wno-missing-field-initializers
+KDIR ?= /usr/src/linux-headers-3.2.0-4-486
+VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
+COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
+IMAGE = virge-build
+PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/gameprobe
+LIB = lib/setup.c lib/vs3d.c lib/config.c
+HDR = $(wildcard lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
+GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
+
+.PHONY: FORCE check guest dosbox in-guest-env emulator-dir triangle fbtest streamtest walktest autotest soak clean
+
+check: build/host build/world build/level01.v3d
+	./build/host build/triangle.ppm
+	./build/world build/level01.v3d
+	python3 tools/report.py --self-test
+
+build/host: tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c $(HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(WARN) -o $@ tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c -lm
+
+ENGINE = engine/engine.c demos/game.c
+build/world: tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
+
+# The offline world compiler runs here, not on the old machine.
+build/vs3d-compile: tools/compile.c engine/format.h
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tools/compile.c -lm
+build/%.v3d: demos/%.map build/vs3d-compile
+	./build/vs3d-compile $< $@
+
+# Module and guest programs, built inside the Debian 7 container.
+guest: build/level01.v3d
+	@mkdir -p build
+	@podman image exists $(IMAGE) || podman build -q --platform linux/386 -t $(IMAGE) build-env
+	$(PODMAN) make -s in-guest-env COMMIT=$(COMMIT)
+
+in-guest-env: $(GUEST)
+	@$(MAKE) -s -C $(KDIR) M=$(CURDIR)/driver modules
+	@cp driver/vs3d.ko build/
+
+# DOSBox 0.74 with a ViRGE whose 3D engine is the card (needs the network once).
+DOSBOX_SHA = 13f74916e2d4002bad1978e55727f302ff6df3d9be2f9b0e271501bd0a938e05
+dosbox:
+	@mkdir -p dosbox/build
+	@[ -f dosbox/build/dosbox_0.74.orig.tar.gz ] || curl -fsSL -o dosbox/build/dosbox_0.74.orig.tar.gz \
+	  http://archive.debian.org/debian/pool/main/d/dosbox/dosbox_0.74.orig.tar.gz
+	@echo "$(DOSBOX_SHA)  dosbox/build/dosbox_0.74.orig.tar.gz" | sha256sum -c --quiet
+	@podman image exists virge-dosbox-build || podman build -q --platform linux/386 -t virge-dosbox-build dosbox
+	podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p virge-dosbox-build sh /p/dosbox/build.sh
+
+build/vs3d-triangle: demos/triangle.c $(LIB) $(HDR)
+	$(GCC) -o $@ demos/triangle.c $(LIB) -lm -lrt
+build/vs3d-corridor: demos/corridor.c demos/scene.c $(LIB) $(HDR)
+	$(GCC) -o $@ demos/corridor.c demos/scene.c $(LIB) -lm -lrt
+# Changes when the commit does, so that a report never names an old one.
+build/commit: FORCE
+	@echo '$(COMMIT)' | cmp -s - $@ || echo '$(COMMIT)' > $@
+build/vs3d-walk: demos/walk.c $(ENGINE) $(LIB) $(HDR)
+	$(GCC) -pthread -o $@ demos/walk.c $(ENGINE) $(LIB) -lm -lrt
+build/vs3d-bench: bench/bench.c demos/scene.c $(LIB) $(HDR) build/commit $(wildcard driver/*.[ch])
+	$(GCC) -DCOMMIT='"$(COMMIT)"' -o $@ bench/bench.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-probe: bench/probe.c $(LIB) $(HDR)
+	$(GCC) -o $@ bench/probe.c $(LIB) -lm -lrt
+build/vs3d-test: tests/guest.c tests/model.c demos/scene.c $(LIB) $(HDR)
+	$(GCC) -pthread -o $@ tests/guest.c tests/model.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-fbtest: tests/fb.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/fb.c $(LIB) -lm -lrt
+build/vs3d-streamtest: tests/stream.c demos/scene.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/stream.c demos/scene.c $(LIB) -lm -lrt
+build/gameprobe: bench/gameprobe.c
+	$(GCC) -o $@ bench/gameprobe.c -lrt
+build/vs3d-restore: tools/restore.c $(HDR)
+	$(GCC) -o $@ tools/restore.c
+
+emulator-dir:
+	@test -x $(VIRGE_EMULATOR_DIR)/run-test.sh || { \
+	  echo "no emulator in $(VIRGE_EMULATOR_DIR); set VIRGE_EMULATOR_DIR=/path/to/emulator" >&2; exit 1; }
+
+triangle: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-triangle 0 triangle.ppm"
+fbtest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest"
+streamtest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 build "./vs3d-streamtest"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 --slow 32 build "./vs3d-streamtest"
+walktest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 build "./vs3d-walk --auto level01.v3d"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 --slow 32 build "./vs3d-walk --auto --pages 40 --disk-ms 30 --frames 400 level01.v3d"
+autotest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 build "./vs3d-test ."
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 --slow 32 build "./vs3d-test --quick ."
+soak: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 36000 build "./vs3d-test --soak ."
+
+clean:
+	rm -rf build
+	rm -rf driver/*.o driver/*.ko driver/*.mod.c driver/.*.cmd driver/.tmp_versions driver/modules.order driver/Module.symvers
