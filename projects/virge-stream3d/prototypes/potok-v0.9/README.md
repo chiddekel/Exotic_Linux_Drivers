@@ -1,0 +1,886 @@
+# POTOK 0.9 | Debian i386 i DOS/4GW
+
+Prototyp badawczy w C. CPU pozostaje referencją z Z-buforem. Tryb stream to model poleceń S3D z sortowaniem malarskim. Moduł /dev/potok ma domyślną ścieżkę CPU i jawnie opt-in scene_hw do prób offscreen ViRGE. Żadna próba sprzętowa nie została tu uruchomiona. Poniższe rozdziały 0.1–0.8 opisują historyczne wersje.
+
+## Test bez uprawnień
+
+    make
+    ./demo
+    ./bridge cpu last.ppm < SCENE.PTK
+
+Podgląd wszystkich klatek na hoście z ffplay
+
+    ./bridge cpu - < SCENE.PTK | ffplay -f rawvideo -pixel_format rgb565le -video_size 320x240 -framerate 10 -
+
+Na współczesnym hoście z Pythonem 3 uruchom make test. Demo nadpisuje SCENE.PTK w bieżącym katalogu. Dla P54C użyj na Debianie i386 make clean all CFLAGS="-O2 -march=pentium -std=gnu89". Nie przenoś binariów hosta na Lenny.
+
+## Moduł eksperymentalny
+
+Cel to Linux 2.6.26 i386. Wymaga zgodnego kompilatora, make oraz przygotowanych nagłówków dokładnie uruchomionego kernela. Użyj migawki odizolowanego gościa 86Box. Modułu nie skompilowano ani nie załadowano w środowisku autora paczki. Testuj tylko własne dane. Pełne renderowanie w jądrze jest tu wariantem diagnostycznym i bywa kosztowne.
+
+    make module
+    sudo insmod kernel/virge_stream.ko
+    grep potok /proc/misc
+    sudo ./bridge kernel kernel.ppm < SCENE.PTK
+    cmp last.ppm kernel.ppm
+    sudo rmmod virge_stream
+
+Jeżeli udev nie utworzy /dev/potok, sprawdź numer minor w /proc/misc i utwórz tymczasowy węzeł znakowy o major 10, tym minor oraz prawach 0600. Usuń ręczny węzeł po teście. Jedna sesja naraz. write przyjmuje pełną klatkę, read zwraca jedną migawkę 153600 bajtów. Zamknięcie zwalnia stan. Po błędzie sekwencji wyślij RESET i pełny opis.
+
+## Most DOS
+
+W DOS z Open Watcom i dostępnym DOS/4GW, w katalogu współdzielonym z Debianem (np. przekierowany dysk DOSEMU), umieść demo.c, game.h i potok.h. Przykładowe polecenia do sprawdzenia na docelowym toolchainie
+
+    wcl386 -bt=dos -l=dos4g demo.c
+    DEMO.EXE
+
+Przenieś wynik SCENE.PTK do katalogu bridge lub podaj jego ścieżkę na stdin. Pod DOS z osobnego rozruchu działa tylko odtworzenie po przeniesieniu pliku. Dla podglądu strumienia podczas zapisu w DOSEMU rozpocznij z pustym plikiem na współdzielonym dysku i uruchom po stronie Linux przed producentem
+
+    tail -c +1 -f SCENE.PTK | ./bridge cpu - | ffplay -f rawvideo -pixel_format rgb565le -video_size 320x240 -
+
+Zakończ Ctrl+C. To eksperyment z opóźnieniem buforowania i rosnącym plikiem. Brak kontroli tempa i potwierdzeń DOS. Nie uruchamiaj DOS jako root. Nie dołączono DOS/4GW, Watcoma ani gry.
+
+W istniejącym silniku z dostępnymi źródłami dołącz game.h w jednej jednostce C. Otwórz strumień wb raz, wywołuj begin_frame, emit_record i end_frame przed rasteryzacją. Sprawdzaj każdy kod zwrotny. Używaj stabilnych indeksów. Pierwsza klatka zaczyna się RESET. Wyślij POINT i FACE dla widocznej geometrii oraz CAMERA. Dalej przesyłaj tylko zmienione rekordy. Usuwaj zbędne ściany ERASE. Zachowaj oryginalny renderer dla nieobsługiwanych scen. Brak automatycznej obsługi zamkniętych EXE, VGA i VESA. Konkretny renderer gry wymaga adaptera i dopasowania osi, skali oraz materiałów.
+
+## ABI x86 little endian
+
+Nagłówek 4 słowa u16 (0x3150, numer klatki modulo 65536, liczba rekordów 1..1024, tło RGB565). Rekord 12 B (op i id u16, a b c i16, kolor u16). RESET=1 tylko na początku. POINT=2 id 0..255, xyz całkowite, X w prawo, Y do góry, Z w głąb. FACE=3 id 0..511, indeksy a b c oraz kolor. ERASE=4 usuwa ścianę. CAMERA=5 przesuwa kamerę xyz bez obrotu. MASK=6 dla ściany id realizuje relację ROP 0x6A na kolorze przez XOR z iloczynem bitowym pola a i color. To model logiczny na CPU. Zeruj pola nieużywane.
+
+Walidacja przed zatwierdzeniem sceny. Projekcja perspektywiczna o ogniskowej 160 px, płaskie kolory, kwantyzowana odwrotność głębokości, wygrywa pierwsza ściana przy remisie. Trójkąty z dowolnym wierzchołkiem poza Z 32..32767 albo poza zakresem trzykrotnej głębokości w X/Y są pomijane w całości. Brakuje przycinania na bliskiej płaszczyźnie. Zmiany redukują ruch protokołu, ale każda klatka jest rysowana od początku. Bez gwarancji FPS.
+
+Sprawdzono na Linux x86-64 make test oraz kompilację samego rdzenia freestanding do ELF32 dla Pentium. Nie testowano DOSEMU, Watcoma, ffplay, Lenny, fizycznej karty ani konkretnej gry. Katalog sample zawiera zapis demonstracji i obraz referencyjny z hosta.
+
+## 0.2 — PCI diagnostic (tryb odczytowy, nadal dostępny)
+Opcjonalny parametr hardware=1 rejestruje sterownik PCI dla 5333:5631.
+Domyślnie wyłączony. Nie przejmuj urządzenia od s3fb, X11 ani DOS.
+Na migawce emulatora z wolnym urządzeniem i wcześniej włączonym dekodowaniem
+MMIO można uruchomić:
+
+    sudo insmod kernel/virge_stream.ko hardware=1
+    dmesg | tail
+    sudo rmmod virge_stream
+
+Weryfikacja BAR0, rezerwacja zasobu, mapowanie okna MMIO oraz jednorazowy
+odczyt statusu 0x8504. Jeśli urządzenie jest zajęte, nie zostanie przyłączone.
+Dokumentacja DB019-B, sekcja 15.1.2. Odczyt nie dowodzi prawidłowej
+konfiguracji sprzętu. Nie ma zapisów MMIO, inicjalizacji trybu graficznego,
+DMA ani sprzętowej rasteryzacji. /dev/potok nadal działa na CPU.
+Moduł nie był kompilowany z nagłówkami docelowego kernela.
+
+## 0.3 — lokalny stan ViRGE i Autoexecute
+
+Eksperyment sprzętowy E01 ma osobny, jawny tryb. Nie podłączono go do
+renderera sceny ani do protokołu gier DOS. Kod wysyła rzeczywiste polecenia
+BitBLT 0x6A przez MMIO, ale dotąd uruchomiono tylko model referencyjny na hoście.
+
+### Model formalny (notacja TypeScript, bez implementacji TS)
+
+```typescript
+const kolejnyStan = dotychczasowyStan ^ (wzorzec & zrodlo);
+const pozostajeLokalnie = ["zrodlo", "dotychczasowyStan", "wynik"];
+const impuls = { rejestr: 0xA50C, wartosc: 0 };
+```
+
+### Wymagania sprzętowe
+
+- Tylko 5333:5631 i potwierdzona konfiguracja 2 MiB VRAM.
+- Wyłączna kontrola urządzenia, bez s3fb, aktywnego serwera X i innego
+  programu dotykającego karty. Nie odpinaj sterownika wyświetlacza podczas
+  pracy systemu. Eksperymentuj na osobnej migawce z konsolą szeregową/SSH.
+- Wcześniej skonfigurowane przez BIOS lub przygotowany tryb testowy
+  nowe MMIO, dekodowanie pamięci PCI i liniowe adresowanie VRAM oraz
+  tryb akcelerowany. Brak aktywnego DMA; PCI bus master musi być wyłączony.
+  Moduł nie włącza tych trybów i może odmówić wykonania.
+- Wskaż jawnie wolny, wyrównany do 4 KiB, nieużywany obszar 16 KiB
+  w pierwszych 2 MiB VRAM. Musi znajdować się poza scanout, teksturami,
+  kursorem i innymi buforami. Moduł nie potrafi wykryć tych zajętych obszarów.
+  Nie używaj przykładowego adresu bez potwierdzenia konfiguracji.
+
+### Uruchomienie
+
+Najpierw wykonaj tryb odczytowy opisany powyżej. Po bezpiecznym zakończeniu
+załaduj moduł z parametrami hardware=1 rop_test=1 scratch_base=<adres>.
+Przykładowa składnia (adres zastąp potwierdzonym adresem):
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 rop_test=1 scratch_base=0x180000
+    dmesg | tail -30
+
+Samo powodzenie insmod oznacza rejestrację modułu, nie dowodzi wykonania
+próby. Szukaj wpisu POTOK PCI diagnostic i ROP PASS. Jeżeli nie ma
+wpisu, sprawdź czy sterownik faktycznie związał się z urządzeniem.
+ROP FAIL lub timeout oznacza przerwanie dalszych prób. Przy timeout
+nie przywracamy VRAM, aby nie nadpisywać danych używanych przez zajęty silnik.
+Zresetuj odizolowanego gościa. Nie zakładaj poprawności stanu rejestrów.
+Nawet po PASS ustawienia BitBLT pozostają zmodyfikowane (AE wyłączone).
+Przed przywróceniem normalnego wyświetlania uruchom gościa ponownie.
+
+### Układ pamięci
+
+| Przesunięcie | Rola | Rozmiar |
+| --- | --- | ---: |
+| 0x0000 | Strażnik 1 | 4096 B |
+| 0x1000 | S, 64x32 RGB16 | 4096 B |
+| 0x2000 | D, 64x32 RGB16 | 4096 B |
+| 0x3000 | Strażnik 2 | 4096 B |
+
+Zachowanie początkowej zawartości 16 KiB w RAM, wypełnienie danymi i
+weryfikacja apertury. Wyłączenie poprzedniego Autoexecute poleceniem NOP.
+Ustawienie SRC_BASE, DEST_BASE, STRIDE, analizowanego wzorca, wymiarów i
+CMD_SET. Wywołanie trzech operacji przez trzy zapisy RDEST_XY bez
+odczytu danych pomiędzy nimi; odczyt wyniku i strażników. Czwarta operacja
+ma odtworzyć pierwotny D dzięki własności XOR. Wyłączenie AE, przywrócenie
+i sprawdzenie poprzedniej zawartości scratch. Oczekiwany wynik ROP PASS
+z triggers=4 writes=16 restored=1 mismatches=0.
+
+Teoretyczny koszt pojedynczego wyzwolenia po konfiguracji wynosi 4 B
+wartości rejestru (bez narzutu magistrali i odczytów statusu), dla 2048
+16-bitowych elementów lokalnego D. Cały eksperyment zawiera dodatkowe
+zapisy konfiguracji, CPU upload, odczyt kontrolny oraz backup/restore.
+Nie jest to wynik pomiaru wydajności.
+
+### Testy
+
+    make test
+
+Test sceny oraz model sekwencji rejestrów w test_rop.c, weryfikacja ośmiu
+kombinacji bitów, odd/even XOR, odrzucenie niewłaściwego zakresu, wykrycie
+braku rysowania, strażnik, timeout i przywrócenie danych. Model nie emuluje
+timingu, PCI ani dokładnej pracy ViRGE. Rdzeń rop.h skompilowano także
+freestanding do ELF32 -march=pentium. Moduł jądra i realny ROP nadal
+wymagają testów w 86Box oraz na karcie 86C325.
+
+### Źródło mapy rejestrów
+
+S3 DB019-B ViRGE Integrated 3D Accelerator (August 1996), sekcje 15.1.2,
+15.4, 19.3 i 22.1 oraz Appendix A. [Dokumentacja](https://www.bitsavers.org/components/s3/DB019-B_ViRGE_Integrated_3D_Accelerator_Aug1996.pdf).
+
+## v0.4 — eksperymentalny rasteryzator S3D
+
+POTOK zachowuje rozdzielenie stanu: CPU oblicza krawędzie, ViRGE
+akumuluje parametry i wykonuje wypełnienie, VRAM przechowuje wynik.
+Nie próbujemy przeprogramować wewnętrznego potoku Pentium ani współdzielić
+fizycznych rejestrów CPU z kartą. Przenosimy przez PCI wartości rejestrów
+sprzętowych, a nie gotową bitmapę trójkąta.
+
+`tri.h` implementuje kompilator trzech ekranowych wierzchołków do
+rejestrów 3D, bez FPU i alokacji, w ograniczeniu 64 x 32. Wierzchołki
+sortowane malejąco po Y, następnie rosnąco po X; odrzucone są trójkąty
+zdegenerowane i położone poza powierzchnią. Każda krawędź ma krok
+S11.20: (x_next - x_prev) * 2^20 / (y_prev - y_next).
+Dwa liczniki Y i bit kierunku określają stronę głównej krawędzi.
+Kolor stały ma zerowe gradienty. Nie ma teksturowania ani Z-bufora.
+Format ZRGB1555 (15-bitowy RGB w słowie 16-bitowym) różni się od RGB565
+referencyjnego backendu CPU.
+
+### Tryb diagnostyczny, nie sterownik gier
+
+Po spełnieniu wszystkich warunków bezpieczeństwa z v0.3, w odizolowanym
+gościu 86Box, użyj potwierdzonego wolnego obszaru 16 KiB VRAM:
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 tri_test=1 scratch_base=0x180000
+    dmesg | tail -30
+
+Adres jest wyłącznie przykładem. Nie wykonywać na aktywnym ekranie ani
+na niezweryfikowanej konfiguracji. Nie łączyć tri_test i rop_test.
+Jeśli odczyt stanu, rezerwacja BAR, gotowość silnika lub sprawdzanie
+apertury nie przejdą, próba nie jest wykonywana. Silnik i rejestry
+mogą pozostać zmodyfikowane także po sukcesie, dlatego po próbie
+zalecany jest restart gościa. Timeout wymaga restartu, nie kontynuować.
+
+Scratch: strona 1 (offset 0x1000) to 64 x 32 RGB555, 4096 B,
+pozostałe trzy strony są strażnikami. Zawartość całego obszaru jest
+zapisywana do zwykłego RAM, testowana i — jeżeli silnik jest gotowy —
+przywracana. Test rysuje czerwony i zielony trójkąt o przeciwnych
+orientacjach głównej krawędzi. Weryfikuje wnętrza, kolor, liczbę pikseli,
+tło poza obwiedniami oraz strażniki; nie wymaga identycznych pikseli
+brzegowych. Wynik TRI PASS musi pochodzić z dmesg urządzenia, a nie
+samego sukcesu insmod.
+
+| Etap | Zapisy MMIO |
+|---|---:|
+| NOP, ustawienie celu, clippingu, stride i komendy | 6 |
+| Każdy trójkąt (4 gradienty, 2 kolory, 8 parametrów krawędzi) | 14 |
+| Końcowy NOP | 1 |
+| Razem dla dwóch trójkątów | 35 |
+
+Koszt wartości wpisywanych do rejestrów per trójkąt = 56 B.
+To nie jest rzeczywisty transfer PCI ani pomiar FPS: nie obejmuje
+adresów, cykli magistrali, statusu, kosztu CPU, backupu i odczytu VRAM.
+B57C wyzwala rasteryzację; konfiguracja komendy B500 pozostaje
+wspólna dla obu trójkątów. W kolejnej wersji można eksperymentalnie
+sprawdzić, które rejestry da się bezpiecznie pominąć między trójkątami.
+
+### Weryfikacja
+
+Host: `make test` (CPU, delta, ROP i niezależny model rejestrów
+trójkąta); 35 zapisów/2 wyzwolenia, 199 czerwonych i 219 zielonych
+pikseli w modelu. Próby awarii: brak rasteryzacji, naruszenie
+strażnika, timeout, niewłaściwy zakres. Test geometrii: permutacja
+wierzchołków, płaska góra/dół, degeneracja i współrzędne poza ekranem.
+Test z UBSan zakończony bez błędu; kompilacja freestanding z
+`-m32 -march=pentium` udana. Model zakłada przyrost X przy malejącym
+Y, zgodnie z przyjętą interpretacją parametrów S3D. Nie jest pełną
+emulacją sprzętu; znaki kroku, reguły brzegowe, format koloru i
+gotowość FIFO wymagają jeszcze potwierdzenia na ViRGE.
+Nie skompilowano modułu na jądrze 2.6.26, nie uruchomiono go w 86Box
+ani na fizycznej karcie. Ścieżka DOS/4GW nadal wymaga adaptacji gry
+i dopięcia sprzętowego backendu do renderera sceny zamiast testu
+dwóch trójkątów. Nie ma przechwytywania VESA ani S3D.
+
+Źródło: S3 DB019-B, sekcje 15 (3D Programming) i 19 (S3D Engine
+Register Descriptions), w szczególności strony 19-24–19-53.
+
+## v0.5 — Register Delta Pipeline (RDP)
+
+Nie zmieniamy sprzętowego pipeline Pentium. Celem jest eliminacja
+redundancji między stanem CPU i rejestrami ViRGE. Kod produkcyjny
+powstaje w C, nie w TypeScript.
+
+```
+CPU:     canonical_packet = geometry + color + edge_deltas
+         dirty = (desired != shadow) OR unknown OR non_cacheable
+PCI:     write(dirty registers); write(B57C) // always trigger
+ViRGE:   rasterize locally
+CPU:     after FIFO drain: commit shadow
+```
+
+`tri_pack` buduje jeden kanoniczny pakiet 13 parametrów + wyzwolenie.
+`delta.h` przechowuje 13 słów 32-bitowych, maskę ważności, maskę
+rejestrów dopuszczonych do pomijania oraz flagę błędu (razem 64 B
+na i386). Nie zapisuje znaczeń rejestrów poza tą epoką. Rejestr
+B57C jest skutkiem ubocznym, nigdy zwykłą wartością cache'owaną.
+Pierwsze wywołanie zawsze wysyła wszystkie parametry. Każde
+polecenie wymaga ograniczonego w czasie oczekiwania na idle przed
+i po transferze; zatwierdzenie stanu następuje dopiero po zakończeniu.
+Timeout unieważnia stan i kolejne wywołania są odrzucane.
+Przy zmianie właściciela, konfiguracji lub resecie konieczna nowa
+epoka z pełną konfiguracją silnika, nie wolno ufać staremu shadow.
+DMA i współdzielenie urządzenia z innymi sterownikami są wykluczone.
+
+Dokumentacja S3 potwierdza mechanizm Autoexecute (B500 bit 0,
+B57C uruchamia trójkąt), ale nie traktujemy tego jako dowodu, że
+wszystkie parametry pozostaną niezmienione po rasteryzacji.
+Dwie maski stanowią **hipotezy testowe**, nie zatwierdzone tryby
+dla dowolnej gry:
+- delta_test=1: pomijanie tylko czterech niezmienionych gradientów;
+- delta_test=2: pomijanie wszystkich niezmienionych 13 parametrów.
+Domyślnie oba tryby są wyłączone. Brak automatycznej zmiany backendu
+dla gry po udanej próbie.
+
+### A/B na sprzęcie
+
+Najpierw wykonaj tryby odczytu i próby z v0.3/v0.4. Dopiero po
+potwierdzeniu wolnego obszaru VRAM, trybu karty i izolacji gościa
+86Box zastosuj jeden z poniższych wariantów. Adres jest przykładowy,
+nie wykrywa automatycznie wolnej pamięci.
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 delta_test=1 scratch_base=0x180000
+    dmesg | tail -30
+
+Po zakończeniu i restarcie odizolowanego gościa można osobno
+spróbować delta_test=2, jeżeli pierwszy test i poprzednie etapy
+były poprawne. Nie łączyć z rop_test lub tri_test. Jak wcześniej,
+po timeout nie próbować przywracać VRAM ani stanu silnika.
+Po dowolnej próbie nie wracać do normalnej pracy bez restartu.
+
+Test pełny i różnicowy wywołują kolejno: czerwony A, zielony B,
+zielony B identyczny, niebieski B, czerwony A. Po każdym poleceniu
+porównywana jest powierzchnia 64 x 32; przed każdym poleceniem
+jest zerowana. To zapewnia, że brak powtórnego triggera nie
+zostanie zamaskowany przez poprzednie piksele. Pełny przebieg
+musi przejść niezależne kontrole wnętrza, barwy, rozmiaru,
+otoczenia i strażników. Dopiero potem porównanie delta z pełnym
+przebiegiem, bit po bicie, także z bitem 15. Każdy etap sprawdza
+trzy strony strażników. Przy pierwszej różnicy następuje przerwanie,
+unieważnienie cache, NOP i przywrócenie scratch (jeśli silnik
+gotowy). Zakres VRAM 16 KiB, z czego 4 KiB jest powierzchnią;
+16 KiB kopii scratch i 20 KiB obrazów odniesienia to zwykły RAM.
+
+W dmesg DELTA PASS oznacza tylko poprawność tej próby: wymagane
+verified=1, restored=1, mismatches=0, triggers=5/5,
+compared_dwords=5120. DELTA FAIL przerywa próby. Numer failed_step
+jest od zera; 5 oznacza brak nieudanego kroku po pełnym sukcesie.
+Nie wolno używać niezweryfikowanej maski poza diagnostyką.
+
+### Wynik modelu hosta
+
+| Operacja | Pełny zapis | Gradienty | Wszystkie parametry |
+|---|---:|---:|---:|
+| A czerwony | 14 | 14 | 14 |
+| B zielony | 14 | 10 | 8 |
+| B zielony powtórnie | 14 | 10 | 1 |
+| B niebieski | 14 | 10 | 2 |
+| A czerwony | 14 | 10 | 8 |
+| Konfiguracja + NOP | 7 | 7 | 7 |
+| Razem | 77 | 61 | 40 |
+| Bajty wartości MMIO | 308 | 244 | 160 |
+
+Pełne delta oszczędza 37 zapisów (48,05%) na tej sekwencji,
+bez zmiany liczby wyzwolonych trójkątów. Identyczny pakiet po
+pierwszym wysłaniu wymaga 1 zapisu, tj. 4 B wartości triggera.
+Nie oznacza to 14-krotnego przyspieszenia: nie obejmuje kosztu
+obliczeń, porównań, statusu MMIO, transferu adresów ani czekania.
+Nadal jest pełna synchronizacja na trójkąt, bez asynchronicznego
+kolejkowania. Na losowych danych z powtórzeniami: 997 ważnych
+trójkątów, 13964 -> 7649 zapisów (wliczając konfigurację),
+45,22% mniej zapisów w modelu. Pełne i delta dały identyczne
+dane VRAM we wszystkich 997 porównaniach. Testy obejmują
+utracone wyzwolenie, model rejestru nadpisanego przez GPU,
+przekroczenie zakresu, timeout, nieważny stan, brak rysowania,
+strażniki i wymuszenie pełnego pakietu po rozpoczęciu nowej
+epoki.
+
+`make test` oraz UBSan: PASS. Kompilacja rdzenia freestanding
+z -m32 -march=pentium: PASS. Brak rzeczywistego testu ViRGE
+i kompilacji modułu na 2.6.26. Testy DOS/4GW oraz sprzętowy
+backend renderowania sceny pozostają niezaimplementowane;
+obecny backend sceny nadal używa CPU. Wyniki to model, nie
+pomiary urządzenia ani FPS.
+
+## v0.6 — asynchroniczny potok FIFO
+
+POTOK łączy różnicowe rejestry z kontrolą sprzętowej kolejki
+16 wpisów S3d. Nie wprowadzamy DMA, przerwań, dodatkowego wątku
+ani programowania wewnętrznych mikrooperacji Pentium.
+CPU przygotowuje kolejne pakiety w C, rezerwuje tyle wolnych
+wpisów kolejki, ile potrzeba na pełny pakiet różnicowy (1–14),
+i wysyła uporządkowane zapisy MMIO. Nie oczekuje na idle
+między każdym trójkątem.
+
+### Stan i synchronizacja
+
+- `fifo.h`: `fifo_submit()` i `fifo_fence()`, `fifo_state`.
+- Stan queued to ostatni **wysłany** pakiet, nie stan już wykonany:
+  64 B shadow i dwa liczniki po 4 B w zwykłym RAM.
+- `submitted` zwiększa się po zapisaniu triggera B57C.
+  `completed` aktualizuje się wyłącznie po udanym fence:
+  nie oznacza bieżącego licznika ukończonych poleceń, tylko ostatnią
+  potwierdzoną granicę.
+- Przy każdym pakiecie odczyt MM8504 sprawdza liczbę wolnych
+  slotów (bity 12:8), a przy fence również gotowość silnika
+  (bit 13). FIFO ma 16 wpisów; wartości 17–31, odczyt FFFFFFFF
+  i ustawiony status overflow są odrzucane, także gdy overflow
+  pochodzi z wcześniejszego zdarzenia. Nie czyścimy jego flagi.
+- Wszystkie zapisy pakietu mają zmieścić się w zarezerwowanych
+  slotach (jeden wyłączny nadawca). Trigger jest zawsze ostatni.
+  W kernelu stosujemy uporządkowane writel/readl, bez WC i DMA.
+  Odczyt tego samego urządzenia porządkuje wcześniejsze zapisy PCI.
+- Rezerwacja i fence odpytują status do 1000 razy, z udelay(10)
+  po nieudanym odczycie. Limit około 10 ms plus koszt MMIO
+  jest na każdą taką operację, nie na całą scenę.
+- Brak potwierdzenia lub zły status zatruwa całą epokę; po nim
+  nie wysyła się nawet NOP i nie dotyka VRAM. Brak automatycznej
+  próby resetu; wymagany restart izolowanego gościa.
+- Kopii VRAM, czyszczenia i CPU readback nie wolno wykonywać
+  przed fence. Po fence nie trzeba odrzucać shadow, o ile nie
+  zmienił się właściciel/tryb i hipoteza trwałości jest prawdziwa.
+
+Założenie, które musi zostać sprawdzone: rejestry parametrów
+i trigger są konsumowane w kolejności bez utraty wartości na
+rzeczywistym chipie. Sama obecność FIFO i statusu nie potwierdza
+bezpiecznego kolejkowania każdej kombinacji 3D ani trwałości
+wszystkich rejestrów po draw. Maska delta nadal jest hipotezą,
+zatem pierwszy test asynchroniczny wykonuje pełne pakiety.
+Źródło: S3 DB019-B, sekcje 15.4.3, 19 oraz 22.1 (MM8504,
+bity 12–8, bit 13 i flaga 2).
+
+### Diagnostyka A/B
+
+Po przejściu poprzednich prób, wyłącznie w odizolowanym gościu
+86Box z potwierdzoną konfiguracją i wolnym scratch 16 KiB,
+dostępne są trzy osobne tryby. Adres poniżej to przykład, nie
+automatycznie wykryty wolny obszar. Wymaga zgodnych nagłówków
+jądra oraz braku innych aktywnych właścicieli karty.
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 fifo_test=1 scratch_base=0x180000
+    dmesg | tail -30
+
+Tryb 1 używa pełnych pakietów asynchronicznych; tryb 2 w nowym
+gościu pomija równe gradienty; tryb 3 pomija wszystkie równe
+parametry. Przed przejściem do 2 lub 3 odpowiednie maski muszą
+również przejść synchroniczny test delta z v0.5.
+Nie łączyć z rop_test, tri_test lub delta_test. Wszystkie są
+domyślnie wyłączone. Po próbie, również udanej, restart gościa.
+
+Pełny synchroniczny przebieg wykonuje 12 trójkątów na 8 kaflach
+16 x 16 i robi fence po każdym. Porównywany przebieg wysyła
+8, fence, 4, fence. Część druga przemalowuje wcześniejsze kafle,
+w tym jeden dwa razy: wykrywa niepoprawną kolejność i utratę
+niektórych wyzwoleń. Oba przebiegi mają taki sam cel, kolory,
+geometrię i kolejność. W dwóch punktach kontrolnych sprawdzamy
+wnętrza wszystkich kafli, kolor, liczbę pikseli, otoczenie
+oraz 3 strony strażników. Następnie porównujemy całe dwie
+powierzchnie referencyjne 4096 B bit po bicie. CPU nie czyta
+ani nie zapisuje VRAM między poleceniami w ramach fazy.
+Wymagany wynik FIFO PASS, verified=1, restored=1, mismatches=0,
+triggers=12/12, submitted=12, completed=12, compared_dwords=2048.
+Na błędzie statusu lub timeout koniec prób; restart gościa.
+Na różnicy obrazu powrót do synchronizacji po restarcie i
+analiza wyników. Numer phase 0/1 określa fazę; 2 sukces.
+
+### Wyniki wyłącznie modelu hosta
+
+| Tryb | Zapisy MMIO (z konfiguracją) | Fence rysowania | Szczyt zajętości FIFO |
+|---|---:|---:|---:|
+| Synchroniczny pełny (referencja) | 175 | 12 | — |
+| Async pełny | 175 | 2 | 15 |
+| Async gradienty | 131 | 2 | 15 |
+| Async pełne delta | 81 | 2 | 16 |
+
+Każdy tryb dał identyczne obrazy w dwóch punktach kontrolnych.
+W modelu wszystkie tryby async dostały 10 zezwoleń na kolejny
+pakiet, gdy silnik nie zgłaszał idle. Łącznie 6 fence w async
+(3 konfiguracji, 2 rysowania, 1 końcowy NOP). 12 -> 2 dotyczy
+tylko fence rysowania, a nie odczytów statusu ani wszystkich
+oczekiwań CPU. W trybie pełne delta: 175 -> 81 zapisów,
+53,71% mniej, 700 -> 324 B samych wartości rejestrowych.
+Te liczby nie są pomiarem czasu ani FPS; model ma sztuczne
+opóźnienie konsumenta, nie emuluje fizycznych cykli PCI.
+
+16 KiB scratch w VRAM (4 KiB obraz i 12 KiB strażniki).
+W RAM 16 KiB kopii pierwotnej, 8 KiB obrazów odniesienia,
+72 B stanu kolejki (bez liczników diagnostycznych, pakietu na
+stosie i narzutu jądra). Nie ma dodatkowej kolejki software.
+Ścieżka sceny pozostaje CPU, FIFO to odrębna diagnostyka.
+
+### Testy
+
+`make test` wraz z nowym `test_fifo.c` i współdzielonym modelem
+`test_tri_model.h`: PASS. Model kolejki obsługuje maks. 16
+uporządkowanych wpisów, opóźnia konsumenta i odrzuca zapis
+ponad pojemność. Testy: pełny/gradient/all, identyczne obrazy,
+różne momenty fence, brak wyzwolenia, zajęta kolejka, błędna
+liczba slotów, overflow, odłączenie/status FFFFFFFF, timeout
+w trybie referencyjnym i async, zerowe częściowe zapisy po
+nieudanej rezerwacji i blokada dalszych operacji po awarii.
+Test UBSan PASS i kompilacja freestanding -m32 -march=pentium
+PASS. Nie ma jeszcze kompilacji modułu na 2.6.26, rzeczywistego
+testu 86Box/ViRGE, pomiaru FPS ani sprzętowego adaptera DOS/4GW.
+
+## 148. Kontrolowany R&D Potoku — v0.7
+
+Punktem badania nie jest wyłącznie liczba zapisów MMIO. Właściwa
+hipoteza brzmi: semantyka wynika z relacji reprezentacji, a koszt
+materializacji jest oddzielny od kosztu przejścia stanu. Potok nie
+jest synonimem FIFO. FIFO jest jednym z jego mechanizmów fizycznych.
+
+### Implementacja sceny
+
+W protokole pozostają RESET, POINT, FACE, ERASE, CAMERA, MASK.
+`scene_prepare` waliduje całą ramkę bez zmiany zaakceptowanego
+stanu. Geometria 256 punktów / 512 ścian jest przetwarzana
+bez alokacji na trójkąt: translacja kamery, near Z=32, projekcja
+całkowita, clipping 4 granic ekranu, triangulacja wachlarzowa,
+eliminacja niewidocznych i zdegenerowanych ścian; 256 kubełków
+z uporządkowaniem według średniej głębokości i stabilnym ID.
+Nie ma rotacji, oświetlenia, Z-bufora ani teksturowania.
+Sortowanie malarskie jest przybliżeniem dla przecinających się
+i cyklicznie przesłaniających powierzchni. Przycięcie prowadzone
+jest w arytmetyce całkowitej, z kwantyzacją wierzchołków.
+Kod nie wymaga 64-bitowego dzielenia.
+
+`stream_fifo_emit` generuje parametry S3D do 320x240, używa
+kolejki z v0.6. Sprzętowy format to ZRGB1555; odczyt protokołu
+konwertowany do RGB565 (utrata jednego bitu zieleni). W trybie
+diagnostycznym każda klatka jest czyszczona przez CPU, wysyłana
+do FIFO, odczytywana po fence i przywracana. Kopia obrazu jest
+oddzielna od zatwierdzonego stanu sceny. Błąd nie publikuje
+nowej klatki i blokuje sprzętową sesję do restartu gościa.
+To świadomy narzut walidacyjny, nie docelowy sposób prezentacji.
+
+    make test
+    ./demo
+    ./bridge stream streamed.ppm < SCENE.PTK
+
+`stream` to hostowy model rejestrowy, NIE emulacja cykli ani
+użycie prawdziwej ViRGE. Tryb CPU ma inną semantykę głębi i barw,
+nie stanowi bitowej referencji dla dowolnej sceny malarskiej.
+
+### Przewidywany budżet VRAM
+
+| Reprezentacja | Rozmiar |
+| --- | ---: |
+| Bufor przedni (150 KiB + wyrównanie) | 152 KiB |
+| Bufor tylny (150 KiB + wyrównanie) | 152 KiB |
+| Pula tekstur, 432 strony 4 KiB | 1728 KiB |
+| Rezerwa | 16 KiB |
+| Razem | 2048 KiB |
+
+Pula ma allocator first-fit z uchwytami generacyjnymi, walidacją
+rozmiarów potęg dwójki i wykrywaniem podwójnego zwolnienia.
+Jest to model rozmieszczenia zasobów, jeszcze nie upload/cache
+sprzętowych tekstur. Nie ustawia CRTC ani nie wykrywa rzeczywistej
+pamięci karty. Nie należy traktować tych offsetów jako dostępnej
+VRAM systemu. Test offscreen ma własny, niezależny układ 160 KiB
+(150 KiB obraz + wyrównanie + dwa strażniki), który operator
+musi jawnie potwierdzić jako nieużywany.
+
+### Fizyczny backend
+
+Dopiero po testach v0.2–v0.6 na odizolowanym gościu, z wyłączonym
+konkurencyjnym dostępem VGA i pewną rezerwacją VRAM, można
+spróbować poniższej składni. Adres jest przykładowy, nie automatycznie
+zweryfikowany; **nie uruchamiać na aktywnym ekranie**. Driver nie
+przejmuje CRTC, nie włącza pamięci PCI i nie wykonuje resetu karty.
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 scene_hw=1 scene_base=0x180000
+    sudo ./bridge kernel virge.ppm < SCENE.PTK
+
+scene_hw=1: pełne pakiety; 2: pomijanie gradientów; 3: wszystkie
+parametry. Tryby 2 i 3 tylko po potwierdzeniu odpowiednich masek
+w poprzednich diagnostykach. Nie łączyć z innymi testami.
+Sukces insmod nie dowodzi związania PCI. Jeśli brak urządzenia
+albo błąd, write zwróci błąd; nie ma cichego fallback CPU.
+Po błędzie przerwać próby i zrestartować gościa.
+
+### Formalizacja (TypeScript jako opis, nie runtime)
+
+```ts
+type Potwierdzenie = "model" | "dokumentacja" | "sprzęt";
+type StanPotoku = {
+  reprezentacjaSceny: number;
+  ostatniPrzekazanyPakiet: readonly number[];
+  wyslane: number;
+  potwierdzone: number;
+  stanLokalnyVRAM: "nieznany" | "gotowy";
+};
+const budzetVRAM = {
+  pojemnosc: 2 * 1024 * 1024,
+  bufor: 152 * 1024,
+  tekstury: 1728 * 1024,
+  rezerwa: 16 * 1024
+} as const;
+const miesciSie = 2 * budzetVRAM.bufor +
+  budzetVRAM.tekstury + budzetVRAM.rezerwa === budzetVRAM.pojemnosc;
+const kosztEksperymentu = {
+  zapisyMMIO: 0,
+  bajtyInicjalizacjiVRAM: 0,
+  bajtyOdczytuVRAM: 0,
+  bajtyPrzywroceniaVRAM: 0,
+  potwierdzenie: "model" as Potwierdzenie
+};
+```
+
+Hipoteza 148A: reprezentacja sceny i pakiet rejestrów mogą być
+związane bez materializacji listy wszystkich trójkątów. Test:
+identyczne obrazy pełnej i różnicowej wersji tego samego modelu.
+Wynik: dwa trójkąty 35 -> 28 zapisów MMIO, 33 klatki demo,
+3000 trójkątów losowych na wejściu, 2919 trójkątów wyjściowych
+po clippingu i eliminacji. Nie jest to pomiar wydajności.
+
+Hipoteza 148B: faza niezmiennej reprezentacji może zmieniać
+rezultat bez zmiany funkcji logicznej. `phase.c` kompiluje
+funkcję do kodu ROP, weryfikuje 256 funkcji po 8 kombinacji,
+a następnie 8 poziomych faz wzorca 8x8 dla tej samej
+reprezentacji źródła i stanu początkowego.
+
+```ts
+const oddzialywanie = (wzorzec: number, lokalne: number, stan: number) =>
+  stan ^ (wzorzec & lokalne);
+const indeksWzorca = (x: number, y: number, faza: number) =>
+  (y & 7) * 8 + ((x + faza) & 7);
+const hipotezaFazy = {
+  kodROP: 0x6a,
+  oczekiwaneRozneWyniki: 8,
+  potwierdzenie: "model" as Potwierdzenie,
+  nastepnaProba: "porównaj przesunięcia wzorca i źródła na ViRGE"
+} as const;
+```
+
+Wynik modelu: 2048 kombinacji poprawnych; osiem różnych wyników
+dla ustalonych danych, drugie XOR przywraca stan. Nie dowodzi to
+dostępności identycznej fazy przez sprzętowe adresowanie ani
+przyspieszenia. Potwierdzenie/falsyfikacja: przeprowadzić
+osobną próbę BitBLT na 86Box, odczytać wszystkie 64 wartości
+dla każdej fazy, porównać z modelem i uwzględnić konfigurację,
+czyszczenie, odczyt, synchronizację w koszcie.
+
+### Stan testów
+
+make test PASS; UBSan test_stream PASS; kompilacja freestanding
+ELF32 z -march=pentium PASS (bez nagłówków multilib libc; deklaracja
+memset). Brak binarnego modułu dla 2.6.26 i brak rzeczywistych
+pomiarów 86Box/ViRGE. Karta i tryby MMIO wymagają weryfikacji.
+Brak automatycznej obsługi gier DOS/4GW, teksturowania i flipu
+buforów. Priorytet następnego eksperymentu: odczyt sprzętowy
+tylko na końcu próby, lokalna rezydencja obrazu i tekstur,
+pomiar całkowitego kosztu, nie tylko zapisów MMIO.
+
+## 152. Kontrolowany R&D Potoku — v0.8: rezydencja i tekstury
+
+Zaimplementowano dwa niezależne, opt-in mechanizmy. Nie wprowadzamy
+nowego protokołu gier ani CRTC flip. Obydwa używają wyłącznie jawnie
+wydzielonej powierzchni VRAM. Domyślna ścieżka pozostaje jak w v0.7.
+
+### Hipoteza 152A: tekstura jako lokalna reprezentacja
+
+`resident.h` implementuje eksperyment jednego slotu tekstury 16x16
+ARGB1555 (512 B), trzy trójkąty z różnymi fazami U, stała funkcja
+unlit affine, nearest, wrap, bez Z i blendingu. CPU porównuje
+512 B dokładnie z ostatnim przesłanym obrazem; brak kolizji hasha.
+Trafienie nie wysyła tekstury ponownie i nie odczytuje jej z VRAM.
+Zmiana treści wymaga fence przed zapisem i weryfikacji uploadu.
+Slot i shadow są ważne jedynie w tej wyłącznej epoce, bez
+konkurencyjnego dostępu. Nie jest to jeszcze wieloteksturowy cache
+scen ani teksturowanie dowolnej geometrii.
+
+Układ 16 KiB scratch:
+
+| Offset | Rozmiar | Rola |
+|---|---:|---|
+| 0x0000 | 4096 B | Strażnik |
+| 0x1000 | 512 B | Tekstura ARGB1555, 16x16 |
+| 0x1200 | 3584 B | Nieużywana część / strażnik |
+| 0x2000 | 4096 B | Cel 64x32 ZRGB1555 |
+| 0x3000 | 4096 B | Strażnik |
+
+Rejestry: B4EC TEX_BASE, B4E4 stride celu/tekstury, B500 unlit
+texture triangle + nearest + ARGB1555 + wrap, B504/B508 base V/U,
+B51C/B520 delta V/X i U/X, B528/B52C delta V/Y i U/Y, B534/B538
+start V/U. Parametry W/D są zerowane, faza zmienia U start;
+geometria ma pionową lewą krawędź major. Pakiet 22 zapisów
+dzielimy na grupy 8 i 14, każda rezerwuje miejsce w FIFO, trigger
+B57C zawsze ostatni. Nie ma zmiany tekstury między grupami.
+
+**Dwa profile UV są hipotezami, nie zamiennymi standardami.**
+Dokumentacja DB019-B str. 19-42 oraz 19-45 przedstawia zapis
+S12.8.11 bez perspektywy. Profil 1 interpretuje 1 texel jako
+1<<19. Kod 86Box v6.0 (funkcja tex_sample_normal, tex_ARGB1555)
+skaluje współrzędne według rozmiaru tekstury: dla level=4
+1 texel = 1<<23. Profil 2 odzwierciedla tę implementację.
+Nie zakładamy, że zachowanie v6.0 dowodzi zachowania fizycznego
+86C325. Model hosta testuje obie interpretacje osobno, nie
+uruchamia kodu emulatora.
+
+Źródła:
+- S3 DB019-B, sekcje 19-25, 19-27, 19-30–32, 19-38–45:
+  https://www.bitsavers.org/components/s3/DB019-B_ViRGE_Integrated_3D_Accelerator_Aug1996.pdf
+- 86Box v6.0, src/video/vid_s3_virge.c:
+  https://github.com/86Box/86Box/blob/v6.0/src/video/vid_s3_virge.c
+
+Diagnostyka A/B: identyczne trzy rysunki, baseline wymusza
+trzy uploady i fence między trójkątami, resident 1 upload i 2
+trafienia. W obu pełny odczyt obrazu po zakończeniu przebiegu,
+kontrola tekstury i wszystkich strażników, niezależne próbki
+wnętrza oraz porównanie bitowe obu powierzchni. Po sukcesie
+NOP i przywrócenie scratch; po timeout, overflow lub błędnym
+statusie żadnego dalszego zapisu ani przywracania.
+
+### Hipoteza 152B: nie materializuj obrazu, dopóki nie jest potrzebny
+
+`resident_scene.h` dodaje opcjonalną epokę `scene_resident` dla
+istniejącego backendu scen. Przy otwarciu jedna kopia 160 KiB
+scratch do RAM oraz inicjalizacja/odczyt strażników. Każde
+write przygotowuje zwalidowaną scenę, czyści 150 KiB celu,
+wysyła geometrię, czeka na fence i kontroluje strażniki.
+Nie kopiuje całego obrazu do RAM. Dopiero read wykonuje snapshot
+VRAM i konwersję do RGB565. Zamknięcie wyłącza Autoexecute,
+weryfikuje i przywraca snapshot pierwotnego scratch. Przy
+niepewnym stanie sesja jest zatruta; nie próbujemy przywracać.
+Usunięcie urządzenia w trakcie sesji również wymaga restartu.
+Obraz jest nadpisywany w miejscu, więc nie jest kolejką klatek;
+read zwraca najnowszą ukończoną klatkę. Sprite, scanout i
+flip nie są zaimplementowane. Nie ma jeszcze pełnego texture
+mapping w scene protocol, tekstury mają odrębny test sprzętowy.
+
+```ts
+type EpokaPotoku = {
+  reprezentacjaTekstury: "lokalna" | "nieznana";
+  ostatniaKlatka: "lokalna" | "nieznana";
+  liczbaKlatek: number;
+  liczbaOdczytowObrazu: number;
+  potwierdzenie: "model" | "86Box" | "sprzęt";
+};
+const przewidywanyKoszt = {
+  rozmiarTekstury: 16 * 16 * 2,
+  przeslaniaBezRezydencji: 3,
+  przeslaniaZRezydencja: 1,
+  rozmiarObrazu: 320 * 240 * 2,
+  liczbaKlatek: 33,
+  liczbaOdczytowObrazu: 1,
+  potwierdzenie: "model"
+} as const;
+```
+
+### Wyniki hosta
+
+| Metryka | Referencja | Rezydencja |
+|---|---:|---:|
+| Upload tekstury (3 trójkąty) | 1536 B | 512 B |
+| Odczyt pełnego obrazu (33 klatki) | 5 068 800 B | 153 600 B |
+
+Model obu profili UV: 54 niezależne próbki, 1024 porównane
+dwordy, zero różnic, 3/3 triggery. Test trafienia, zmienionej
+treści, braku rysowania, strażników, uszkodzenia tekstury,
+timeout oraz niepoprawnego zakresu. Model scen: 33 klatki,
+ostatni obraz bitowo identyczny z v0.7, jeden snapshot,
+przywrócenie stanu i blokada przy nieprawidłowym strażniku.
+`make test`, UBSan obu nowych testów, freestanding ELF32
+`-march=pentium`: PASS.
+
+Oszczędność 66,67% uploadu tekstury i 96,97% **pełnego odczytu
+obrazu** dotyczy tych sekwencji, nie całego PCI. Nadal
+5 068 800 B czyszczenia celu w 33 klatkach, kopia/restore,
+odczyt strażników, pojedynczy odczyt kontrolny po clear,
+parametry i koszt synchronizacji. Nie wyciągamy wniosków o FPS.
+Liczniki sesji są 32-bitowe (mogą zawinąć się w długiej sesji).
+
+### Uruchomienie sprzętowe (WYŁĄCZNIE diagnostyka)
+
+Po zatwierdzeniu prób 0.2–0.7, w odizolowanym gościu 86Box,
+z potwierdzonymi wolnymi obszarami VRAM i wyłączonymi innymi
+właścicielami karty. Nie na aktywnym ekranie ani niezweryfikowanej
+karcie. Moduł nie wykrywa wolnych obszarów. Przykładowy adres
+należy zastąpić potwierdzonym. W 86Box v6.0 pierwszy test UV
+profil 2:
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 texture_test=2 scratch_base=0x180000
+    dmesg | tail -30
+
+TEXTURE PASS: uploads=3/1 bytes=1536/512 hits=2 triggers=3/3,
+compared_dwords=1024, mismatches=0 restored=1 verified=1.
+Brak PASS nie oznacza poprawności. Restart po każdej próbie.
+Profil 1 do osobnego eksperymentu na zweryfikowanym sprzęcie,
+nie automatyczny fallback. Nie łączyć z inną diagnostyką.
+
+Dla niezależnego testu rezydentnej sceny, po restarcie i
+potwierdzeniu 160 KiB wolnego scratch:
+
+    sudo insmod kernel/virge_stream.ko hardware=1 scene_hw=1 scene_resident=1 scene_base=0x180000
+    ./demo
+    sudo ./bridge kernel virge.ppm < SCENE.PTK
+    dmesg | tail -30
+
+bridge zapisuje wszystkie klatki i odczytuje ostatnią, gdy
+wyjściem jest plik PPM. Przy wyjściu "-" odczytuje każdą.
+Po zamknięciu log zawiera frames, snapshots, clear_bytes,
+image_read_bytes. W razie błędu/odłączenia przerwij eksperyment
+i zrestartuj gościa. Nie uruchomiono tej procedury w obecnym
+środowisku: brak nagłówków Linux 2.6.26, 86Box i karty.
+Brak automatycznej obsługi DOS/4GW.
+
+Falszyfikacja hipotezy: porównaj rzeczywiste obrazy, liczniki
+MMIO/VRAM i koszt całkowity, także narzut cache. Jeśli skala
+UV nie pasuje, nie zwiększaj zakresu scratch lub adresów w
+ciemno; najpierw sprawdź dokumentację i instrumentację 86Box.
+
+## 155. Kontrolowany R&D Potoku — v0.9: kompilator relacji ROP
+
+Celem jest przeniesienie wyboru operacji poza gorący potok Pentium.
+Zamiast przesyłać obraz po każdej transformacji, kompilator offline
+dobiera sekwencję BitBLT, której rezultat pozostaje w VRAM.
+CPU zmienia relacje między lokalnymi reprezentacjami, nie przelicza
+każdego piksela. To osobny eksperyment logiczny, nie nowy rasteryzator.
+
+### 155.1. Notacja formalna (TypeScript wyłącznie jako opis)
+
+```ts
+type Bit = 0 | 1
+type Relacja = (wzorzec: Bit, zrodlo0: Bit,
+                zrodlo1: Bit, stanPoczatkowy: Bit) => Bit
+type Krok = { kodROP: number; zrodlo: 0 | 1 }
+type Plan = {
+  wynik: Relacja
+  kroki: readonly Krok[]
+}
+```
+
+W implementacji C relacja jest 16-bitową tablicą prawdy, kolejność
+bitów indeksu: P, S0, S1, D(początkowe), od najbardziej znaczącego.
+P jest stałą maską bitową, S0 i S1 są niezmiennymi stronami źródłowymi,
+D jest jedynym modyfikowanym stanem. Każdy krok stosuje ROP do P,
+wybranego źródła i bieżącego D. D jest nadpisywane lokalnie.
+
+### 155.2. Kompilacja offline
+
+`relcompile.c` / `relcompile.h`: BFS po 65 536 możliwych stanach.
+Każdy krok ma koszt jednostkowy, więc pierwszy znaleziony plan
+jest najkrótszy pod względem liczby BitBLT, niekoniecznie czasu
+ani liczby zapisów MMIO. Kompilator może pracować na nowszej
+maszynie. Na Pentium nie wykonujemy BFS podczas renderowania.
+
+| Profil | Osiągalne relacje | Nieosiągalne | Maks. najkrótsza ścieżka |
+| --- | ---: | ---: | ---: |
+| fixed (ROP 0x6A) | 4 | 65 532 | 2 |
+| library (12 kodów) | 6 592 | 58 944 | 11 |
+| full (256 kodów, tylko analiza offline) | 23 104 | 42 432 | 4 |
+
+Są to kompletne wyniki przeszukania **tego modelu**, nie granice
+możliwości całego układu S3. Dodatkowe bufory, zmienny P i operacje
+przestrzenne zmieniłyby graf stanów. Podstawą semantyki ROP3 jest
+dokumentacja S3 ViRGE DB019-B, pole kodu ROP w poleceniu BitBLT.
+
+    make relcompile
+    ./relcompile fixed 0x96aa
+    ./relcompile library 0x5ca0
+    ./relcompile full 0x5ca0
+    ./relcompile library 0xeca0
+    ./relcompile full 0xeca0
+    make regen_plans
+    make test
+
+0x5ca0: 4 BitBLT w profilu library, 3 w full; 0xeca0 jest
+nieosiągalne w library, ale osiągalne w full w 2 krokach.
+Nagłówek `rel_plans.h` to deterministyczny wynik kompilacji,
+sprawdzany przez make test. Kernel niezależnie weryfikuje każdy
+plan na wszystkich 16 kombinacjach bitów przed uruchomieniem.
+
+### 155.3. Wykonanie ograniczone — rel_hw.h
+
+Rezerwacja 20 KiB (5 stron po 4 KiB): dwa strażniki, dwa
+niezmienne źródła, jeden zapisywalny cel. Adres jest wyrównany,
+podlega kontroli zakresu; kod ROP i wybór źródła ograniczono
+do fixed/library. Profil full nie jest dopuszczony do wykonania.
+Brak interfejsu do dowolnych zapisów MMIO z userspace.
+
+W przykładowym planie 0x96aa: 2 BitBLT, 1 zmiana kodu,
+2 zmiany adresu źródła, 15 zapisów MMIO łącznie z konfiguracją
+i zakończeniem (60 B wartości rejestrów, nie transfer PCI ogółem).
+Między operacjami nie odczytujemy ani nie zapisujemy obrazu z CPU.
+Plan złożony 0x5ca0: 4 BitBLT, 21 zapisów MMIO.
+Obliczenia nie obejmują odczytów statusu, kosztu synchronizacji,
+inicjalizacji VRAM, kopii bezpieczeństwa, odczytu wyniku ani restore.
+Kontrola obejmuje wszystkie 5120 słów 32-bitowych, w tym źródła
+i strażniki. Przy potwierdzonym bezczynności silnika przywracamy
+zawartość scratch; przy timeout/błędzie statusu nie próbujemy
+odtworzyć VRAM na potencjalnie pracującym silniku.
+
+### 155.4. Diagnostyka na Debianie
+
+Wyłącznie po pomyślnych wcześniejszych testach w odizolowanym
+gościu 86Box, potwierdzeniu wolnego obszaru VRAM i wyłącznej
+własności karty. Nie na aktywnym ekranie ani niezidentyfikowanej
+karcie. Adres poniżej jest tylko przykładem, nie automatyczną
+alokacją wolnego VRAM. Restart gościa po każdej próbie.
+
+    make module
+    sudo insmod kernel/virge_stream.ko hardware=1 relation_test=1 scratch_base=0x180000
+    dmesg | tail -30
+
+Tryb relation_test=2 to odrębna próba dwuetapowego planu library,
+a relation_test=3 sprawdza czteroetapowy plan 0x5ca0.
+Nie łączyć z innymi diagnostykami. Szukać RELATION PASS,
+zerowych rozbieżności oraz zweryfikowanego restore.
+Przy dowolnym błędzie przerwać doświadczenie i zrestartować gościa.
+
+### 155.5. Stan weryfikacji
+
+- Host: make test, pełna enumeracja grafu, minimalność liczby kroków,
+  niezależna weryfikacja tablic prawdy, błędne plany, pominięty BitBLT,
+  naruszenie źródeł i strażników, timeout.
+- Kompilator i model to C; notacja TS nie jest kodem wykonawczym.
+- Bez testu rzeczywistej karty, bez 86Box i bez kompilacji modułu
+  przeciw nagłówkom docelowego Linux 2.6.26. Nie ma pomiaru FPS.
+- Brak integracji kompilatora relacji z przestrzennym rasteryzatorem,
+  teksturami lub przechwyceniem wywołań gier DOS/4GW.
+
+Następny krok: rozszerzyć model o jedną roboczą stronę VRAM i
+sprawdzić nową przestrzeń osiągalności oraz koszt przełączania
+lokalnych reprezentacji. Następnie dopiero połączyć relacje z
+rzeczywistym potokiem sceny.
