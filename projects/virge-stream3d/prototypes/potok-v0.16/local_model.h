@@ -1,0 +1,78 @@
+#ifndef POTOK_LOCAL_MODEL_H
+#define POTOK_LOCAL_MODEL_H
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
+#include <string.h>
+#include "local_scene.h"
+#define LOCAL_BASE 0x180000u
+struct local_model {
+ RopWord vram[LS_SIZE/4],regs[0x10000/4];
+ unsigned reads,writes,mmio,blits,draws,batch,skip,timeout,guard_fault;
+};
+static RopWord *lm_ptr(struct local_model *m,unsigned addr)
+{ assert(addr>=LOCAL_BASE&&addr<LOCAL_BASE+LS_SIZE&&!(addr&3));return &m->vram[(addr-LOCAL_BASE)/4]; }
+static RopWord lm_read(void *ctx,unsigned reg)
+{
+ struct local_model *m=ctx;
+ if(reg==R_FUNC)return 0x11;
+ if(reg==R_STATUS){m->batch=0;return m->timeout&&m->blits>=m->timeout?0:0x3000u;}
+ return m->regs[reg/4];
+}
+static RopWord lm_vread(void *ctx,unsigned addr)
+{ struct local_model *m=ctx;m->reads++;return *lm_ptr(m,addr); }
+static void lm_vwrite(void *ctx,unsigned addr,RopWord w)
+{ struct local_model *m=ctx;m->writes++;*lm_ptr(m,addr)=w; }
+static void lm_triangle(struct local_model *m,RopWord val)
+{
+ int major,minor,dm,ds,y,n1,n2,n,x,left,right;
+ unsigned addr,shift;RopWord c,*p;
+ assert(m->regs[T_CMD/4]==TRI_CMD&&m->regs[T_CLIPX/4]==WIDTH-1&&m->regs[T_CLIPY/4]==HEIGHT-1);
+ assert(m->regs[T_DST/4]==LOCAL_BASE+LS_INPUT&&m->regs[T_STRIDE/4]==(LS_PITCH<<16));
+ assert(m->regs[R_CMD/4]==ROP_NOP);m->draws++;
+ major=(int)m->regs[T_X02/4];minor=(int)m->regs[T_X01/4];
+ dm=(int)m->regs[T_DX02/4];ds=(int)m->regs[T_DX01/4];
+ y=m->regs[T_Y/4];n1=(val>>16)&2047;n2=val&2047;
+ c=((m->regs[T_AR/4]>>10)&31)<<10;c|=((m->regs[T_GB/4]>>26)&31)<<5;c|=(m->regs[T_GB/4]>>10)&31;
+ for(n=0;n<n1+n2;n++,y--){
+  if(n==n1){minor=(int)m->regs[T_X12/4];ds=(int)m->regs[T_DX12/4];}
+  left=(val>>31?major:minor)/TRI_FIXED;right=(val>>31?minor:major)/TRI_FIXED;
+  for(x=left;x<right;x++)if(x>=0&&x<WIDTH&&y>=0&&y<HEIGHT){
+   addr=LOCAL_BASE+LS_INPUT+y*LS_PITCH+x*2;
+   shift=(addr&2)*8;p=lm_ptr(m,addr&~3u);
+   *p=(*p&~(0xffffu<<shift))|(c<<shift);
+  }
+  major+=dm;minor+=ds;
+ }
+}
+static void lm_bitblt(struct local_model *m,RopWord val)
+{
+ unsigned src,dst,sp,dp,w,h,x,y,bit,k,c;RopWord a,d,out,pat,*p;
+ assert(!val&&!m->regs[R_SXY/4]&&m->regs[R_PAT0/4]==~0u&&m->regs[R_PAT1/4]==~0u);
+ assert((m->regs[R_CMD/4]&~(255u<<17))==(ROP_CMD&~(255u<<17)));
+ src=m->regs[R_SRC/4];dst=m->regs[R_DST/4];
+ sp=m->regs[R_STRIDE/4]&4095u;dp=m->regs[R_STRIDE/4]>>16;
+ w=(m->regs[R_SIZE/4]>>16)+1;h=m->regs[R_SIZE/4]&65535u;
+ assert(!(w&1)&&h&&w<=WIDTH&&h<=HEIGHT&&sp>=w*2&&dp>=w*2);
+ assert(src>=LOCAL_BASE&&dst>=LOCAL_BASE&&!(src&7)&&!(dst&7));
+ assert(ls_span(src-LOCAL_BASE,src-LOCAL_BASE+(h-1)*sp+w*2,0));
+ assert(ls_span(dst-LOCAL_BASE,dst-LOCAL_BASE+(h-1)*dp+w*2,1));
+ m->blits++;if(m->skip==m->blits)return;
+ c=(m->regs[R_CMD/4]>>17)&255;pat=m->regs[R_FG/4];
+ for(y=0;y<h;y++)for(x=0;x<w*2;x+=4){
+  a=*lm_ptr(m,src+y*sp+x);p=lm_ptr(m,dst+y*dp+x);d=*p;out=0;
+  for(bit=0;bit<32;bit++){
+   k=(((pat>>bit)&1)<<2)|(((a>>bit)&1)<<1)|((d>>bit)&1);out|=((c>>k)&1u)<<bit;
+  }
+  *p=out;
+ }
+ if(m->guard_fault==m->blits)m->vram[0]^=1;
+}
+static void lm_write(void *ctx,unsigned reg,RopWord val)
+{
+ struct local_model *m=ctx;
+ m->regs[reg/4]=val;m->mmio++;assert(++m->batch<=16);
+ if(reg==T_COUNTS)lm_triangle(m,val);
+ if(reg==R_DXY)lm_bitblt(m,val);
+}
+static int lm_idle(void *ctx){(void)ctx;return 0;}
+#endif
