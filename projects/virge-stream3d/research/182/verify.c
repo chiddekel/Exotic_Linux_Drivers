@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#error Tests require assertions
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

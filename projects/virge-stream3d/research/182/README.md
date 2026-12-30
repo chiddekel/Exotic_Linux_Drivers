@@ -1,27 +1,27 @@
 # 182. Minimalny zestaw instrukcji Potoku
 
-Eksperyment offline dla ViRGE Stream3D. Uruchom w tym katalogu na hoście z Node 24 i kompilatorem C.
+Eksperyment offline dla ViRGE Stream3D. Na hoście wystarczą kompilator C99, make i diff.
 
-    node isa.ts > run.txt
-    diff -u results.txt run.txt
-    cc -O3 -Wall -Wextra verify.c -o verify
-    ./verify
+    make test
 
-Nie używaj NDEBUG. Weryfikator korzysta z assert. Generowany plans.bin zajmuje 320 KiB na hoście. Każdy z 65 536 programów ma pięć bajtów, po dwa tokeny na bajt od dolnej połówki. Zero kończy program, reszta jest dopełniona zerami. Gra może zabrać tylko używane programy, bez tablicy w VRAM. Plik zawiera bazową trójkę BFS. Alternatywne programy o tej samej długości są sprawdzane w pamięci przez TypeScript.
+Program isa.c generuje plans.bin i raport. Test porównuje raport z results.txt, po czym verify.c niezależnie weryfikuje plik binarny.
+
+Nie używaj NDEBUG. Weryfikator korzysta z assert. Generowany plans.bin zajmuje 320 KiB na hoście. Każdy z 65 536 programów ma pięć bajtów, po dwa tokeny na bajt od dolnej połówki. Zero kończy program, reszta jest dopełniona zerami. Gra może zabrać tylko używane programy, bez tablicy w VRAM. Plik zawiera bazową trójkę BFS. Alternatywne programy o tej samej długości są sprawdzane w pamięci przez kompilator C.
 
 ## 182.1. Kontrakt
 
 Jedna zmienna powierzchnia akumulatora, stały P i swobodny dobór źródeł oraz kodów przy każdym kroku. D jako źródło jest oryginalnym, zachowanym wejściem. Nie ma zmiany P, permutacji bitów ani dodatkowych operacji wewnątrz kroku. Funkcje są numerowane w porządku P,A,B,D. Przykład dla pojedynczego bitu.
 
-```ts
-const X = A ^ B;
-const sources = [A, B, X, D];
-const codes = [0x16, 0x61, 0x66];
-let acc = D;
-for (const token of program) {
+```c
+const unsigned X = A ^ B;
+const unsigned sources[] = {A, B, X, D};
+const unsigned codes[] = {0x16, 0x61, 0x66};
+unsigned acc = D;
+for (unsigned i = 0; i < length; ++i) {
+  unsigned token = program[i];
   if (!token) break;
-  const source = sources[(token - 1) & 3];
-  const code = codes[(token - 1) >> 2];
+  const unsigned source = sources[(token - 1) & 3];
+  const unsigned code = codes[(token - 1) >> 2];
   acc = (code >> ((P << 2) | (source << 1) | acc)) & 1;
 }
 ```
@@ -30,7 +30,7 @@ for (const token of program) {
 
 BFS domyka wszystkie osiągalne stany dla każdej z 32 640 par bez narzuconej granicy głębokości. Najlepsza para osiąga 18 097 stanów. Każdy singleton jest podzbiorem pary. Zestaw 16, 61, 66 (hex) daje pełne pokrycie, zatem minimum liczności wynosi trzy. Nie rozstrzygamy najlepszego czasu ani najkrótszej maksymalnej długości wśród wszystkich trójek.
 
-TypeScript wyznacza osobne maski dla obu wartości akumulatora i odtwarza każdy program skalarnie. Niezależny program C buduje przejścia dla osobnych połówek P, powtarza wszystkie pary oraz sprawdza poprawność i najkrótszą długość każdego programu z pliku. Wstępny eksperyment C miał błędną maskę X. Wersja końcowa używa 0x3c dla każdej połowy. Wyniki wstępne odrzucono.
+Kompilator isa.c wyznacza osobne maski dla obu wartości akumulatora i odtwarza każdy program skalarnie. Niezależny program C buduje przejścia dla osobnych połówek P, powtarza wszystkie pary oraz sprawdza poprawność i najkrótszą długość każdego programu z pliku. Wstępny eksperyment C miał błędną maskę X. Wersja końcowa używa 0x3c dla każdej połowy. Wyniki wstępne odrzucono.
 
 | Kody | Maks. kroki | Średnia kroków | Średnia zapisów zmiennych |
 |---|---:|---:|---:|
@@ -47,12 +47,12 @@ Przy pełnym alfabecie same A,B dają 23 104 cele. Dodanie tylko X daje 33 856, 
 
 Model kosztu jednego prostokąta z rezydentnymi źródłami, identycznymi pitch i nieznaną konfiguracją początkową uwzględnia pierwszy zapis źródła i kodu. Kolejne płaci się po zmianie. Podane średnie obejmują tylko te zapisy i wyzwolenia. Programy minimalizują długość, rozstrzygając remisy kolejnością BFS.
 
-```ts
-const variableWrites = triggers + commandWrites + sourceWrites;
-const mmioPayloadBytes = 4 * (variableWrites + setupWrites + strideWrites + teardownWrites);
-const cpuPayloadBytes = mmioPayloadBytes + uploadBytes + readbackBytes + 4 * statusReads;
-const surfaceBytes = 320 * 240 * 2;
-const localDestinationBytes = surfaceBytes * (passes + copyD + buildX);
+```c
+const unsigned variableWrites = triggers + commandWrites + sourceWrites;
+const unsigned mmioPayloadBytes = 4 * (variableWrites + setupWrites + strideWrites + teardownWrites);
+const unsigned cpuPayloadBytes = mmioPayloadBytes + uploadBytes + readbackBytes + 4 * statusReads;
+const unsigned surfaceBytes = 320 * 240 * 2;
+const unsigned localDestinationBytes = surfaceBytes * (passes + copyD + buildX);
 ```
 
 Ostatnia linia zakłada pełnoekranowe powierzchnie bez wyrównania, liczy zapisy docelowe, pomija odczyty lokalne. Jeżeli D musi przetrwać lub jest ponownie czytane, osobny akumulator wymaga inicjalizacji, zwykle jednej kopii. Gdy D można nadpisać i program go nie czyta, można ten krok pominąć. Zimne X można uzyskać przez kopię A i XOR z B, za dwa dodatkowe przebiegi. Kopia 0xCC to pomocnicza operacja poza minimalnym alfabetem. Przy pełnych powierzchniach A,B,X,D,acc zajmują 750 KiB przed wyrównaniem, ochroną, ekranem i teksturami. Dla kafla 64 na 32 jedna powierzchnia zajmuje 4 KiB. Rezydencja usuwa ponowny upload niezmienionych danych. Narzut transakcji PCI, synchronizacja, dodatkowe zmiany adresów, koszt CPU i faktyczne czasy wymagają pomiaru.
