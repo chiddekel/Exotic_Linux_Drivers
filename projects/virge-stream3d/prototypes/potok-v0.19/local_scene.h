@@ -1,0 +1,313 @@
+#ifndef POTOK_LOCAL_SCENE_H
+#define POTOK_LOCAL_SCENE_H
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "resident_scene.h"
+#include "redundant_plans.h"
+#include "redundant_hw.h"
+#include "direct_plans.h"
+#define LS_INPUT STREAM_TARGET
+#define LS_OUTPUT STREAM_SCRATCH
+#define LS_BANK (LS_OUTPUT+VRAM_FRAME_PAD+ROP_PAGE)
+#define LS_A (LS_BANK+ROP_PAGE)
+#define LS_B (LS_BANK+2u*ROP_PAGE)
+#define LS_C (LS_BANK+3u*ROP_PAGE)
+#define LS_X (LS_BANK+4u*ROP_PAGE)
+#define LS_SIZE (LS_BANK+6u*ROP_PAGE)
+#define LS_DIRECT_SIZE (LS_SIZE-ROP_PAGE)
+#define LS_PITCH (WIDTH*2u)
+#include "atlas_plan.h"
+struct local_scene {
+ unsigned base,keep,direct,frames,snapshots,c_builds,tiles,guards_checked;
+ unsigned aperture_read,aperture_write,frame_read,frame_write;
+ unsigned grouped_blits,phase_fences,rop_rect_bytes;
+ struct fifo_stats rop,tri;
+ struct atlas_plan atlas;
+ int active,ready,faulted,c_valid;
+};
+struct ls_shadow { unsigned src,dst,stride,size,code,credits; };
+static unsigned ls_extent(const struct local_scene *s)
+{ return s->direct==3?s->atlas.bytes:s->direct?LS_DIRECT_SIZE:LS_SIZE; }
+static unsigned ls_bank_bytes(const struct local_scene *s){return s->direct==3?s->atlas.bank:ROP_PAGE;}
+static unsigned ls_b(const struct local_scene *s){return LS_A+ls_bank_bytes(s);}
+static unsigned ls_c(const struct local_scene *s){return LS_A+2*ls_bank_bytes(s);}
+static unsigned ls_end_bank(const struct local_scene *s){return LS_A+3*ls_bank_bytes(s);}
+static unsigned ls_tw(const struct local_scene *s){return s->direct==3?s->atlas.w:ROP_WIDTH;}
+static unsigned ls_th(const struct local_scene *s){return s->direct==3?s->atlas.h:ROP_HEIGHT;}
+static int ls_valid_extent(unsigned base,unsigned extent)
+{ return extent<=ROP_CAP&&base>=ROP_PAGE&&!(base&(ROP_PAGE-1))&&base<=ROP_CAP-extent; }
+static int ls_valid_base_mode(unsigned base,unsigned direct)
+{ return ls_valid_extent(base,direct?LS_DIRECT_SIZE:LS_SIZE); }
+static int ls_valid_base(unsigned base){return ls_valid_base_mode(base,0);}
+static int ls_fault(struct local_scene *s,int rc)
+{ s->faulted=1;s->ready=0;s->c_valid=0;return rc; }
+static RopWord ls_seed(unsigned off)
+{
+ if(off>=LS_A&&off<LS_A+ROP_PAGE)return rel_data(RED_OFF_A+off-LS_A);
+ if(off>=LS_B&&off<LS_B+ROP_PAGE)return rel_data(RED_OFF_B+off-LS_B);
+ if((off>=LS_INPUT&&off<LS_INPUT+VRAM_FRAME_BYTES)||
+    (off>=LS_OUTPUT&&off<LS_OUTPUT+VRAM_FRAME_BYTES)||
+    (off>=LS_C&&off<LS_X+ROP_PAGE))return 0;
+ return rop_seed(off);
+}
+static RopWord ls_seed_mode(const struct local_scene *s,unsigned off)
+{
+ unsigned k,pitch,idx,bank;
+ if(s->direct==3&&off>=LS_A){
+  bank=ls_bank_bytes(s);
+  if(off>=ls_end_bank(s))return rop_seed(off);
+  k=(off-LS_A)%bank;pitch=s->atlas.pitch;
+  idx=((k/pitch)%ROP_HEIGHT)*ROP_PITCH+(k%pitch)%ROP_PITCH;
+  if(off<ls_b(s))return rel_data(RED_OFF_A+idx);
+  if(off<ls_c(s))return rel_data(RED_OFF_B+idx);
+  return 0;
+ }
+ return s->direct&&off>=LS_X?rop_seed(off):ls_seed(off);
+}
+static RopWord ls_read(struct fifo_link *l,struct local_scene *s,unsigned off)
+{ s->aperture_read+=4;return l->io->read_vram(l->io->ctx,s->base+off); }
+static void ls_write(struct fifo_link *l,struct local_scene *s,unsigned off,RopWord w)
+{ s->aperture_write+=4;l->io->write_vram(l->io->ctx,s->base+off,w); }
+static int ls_guard_range(struct fifo_link *l,struct local_scene *s,unsigned begin,unsigned end)
+{
+ unsigned i;
+ for(i=begin;i<end;i+=4){
+  s->guards_checked++;
+  if(ls_read(l,s,i)!=ls_seed_mode(s,i))return ls_fault(s,ROP_MISMATCH);
+ }
+ return 0;
+}
+static int ls_guards(struct fifo_link *l,struct local_scene *s)
+{
+ int e;
+ e=ls_guard_range(l,s,0,LS_INPUT);if(e)return e;
+ e=ls_guard_range(l,s,LS_INPUT+VRAM_FRAME_BYTES,LS_OUTPUT);if(e)return e;
+ e=ls_guard_range(l,s,LS_OUTPUT+VRAM_FRAME_BYTES,LS_A);if(e)return e;
+ return ls_guard_range(l,s,s->direct?ls_end_bank(s):LS_X+ROP_PAGE,ls_extent(s));
+}
+static void ls_reg(struct fifo_link *l,struct local_scene *s,unsigned reg,RopWord w)
+{ l->io->write_reg(l->io->ctx,reg,w);s->rop.writes++; }
+static int ls_wait(struct fifo_link *l,struct local_scene *s)
+{ int e=fifo_wait(l,&s->rop,FIFO_DEPTH,1);return e?ls_fault(s,e):0; }
+/* All rectangles originate within fixed internal surfaces. Envelopes
+ * must fit and cannot overlap; source/destination strides are distinct.
+ * DB019-B 19.3: base 8-byte aligned; source stride low, destination high. */
+static int ls_span_mode(const struct local_scene *s,unsigned off,unsigned end,int dst)
+{
+ if(off>=LS_INPUT&&end<=LS_INPUT+VRAM_FRAME_BYTES)return 1;
+ if(off>=LS_OUTPUT&&end<=LS_OUTPUT+VRAM_FRAME_BYTES)return 1;
+ if(!dst&&off>=LS_A&&end<=ls_b(s))return 1;
+ if(!dst&&off>=ls_b(s)&&end<=ls_c(s))return 1;
+ if(off>=ls_c(s)&&end<=ls_end_bank(s))return 1;
+ if(!s->direct&&off>=LS_X&&end<=LS_X+ROP_PAGE)return 1;
+ return 0;
+}
+/* Credit reservation: one writer, ordered MMIO, no other producer.
+ * A status read flushes posted writes. Unused observed free slots remain
+ * a lower bound until the next status read. Count ALL packet writes. */
+static int ls_reserve(struct fifo_link *l,struct local_scene *s,struct ls_shadow *sh,unsigned slots)
+{
+ unsigned i,free;RopWord v;
+ if(!slots||slots>FIFO_DEPTH)return ls_fault(s,ROP_BAD_RANGE);
+ if(sh->credits>=slots){sh->credits-=slots;return 0;}
+ s->rop.waits++;
+ for(i=0;i<FIFO_POLL_LIMIT;i++){
+  v=l->io->read_reg(l->io->ctx,R_STATUS);s->rop.polls++;
+  free=(v>>8)&31u;
+  if(v==~0u||free>FIFO_DEPTH||(v&4u))return ls_fault(s,FIFO_STATUS_ERROR);
+  if(free>=slots){
+   sh->credits=free-slots;
+   if(!(v&0x2000u))s->rop.busy_grants++;
+   return 0;
+  }
+  if(l->pause)l->pause(l->io->ctx);
+ }
+ return ls_fault(s,ROP_TIMEOUT);
+}
+static int ls_phase_fence(struct fifo_link *l,struct local_scene *s,struct ls_shadow *sh)
+{
+ sh->credits=0;s->phase_fences++;return ls_wait(l,s);
+}
+static int ls_blit_mode(struct fifo_link *l,struct local_scene *s,struct ls_shadow *sh,
+                   unsigned src,unsigned dst,unsigned sp,unsigned dp,unsigned w,unsigned h,unsigned code,unsigned grouped)
+{
+ unsigned se,de,stride,size,slots,off,x,y;int e;
+ if(!w||w>WIDTH||!h||h>HEIGHT||sp>LS_PITCH||dp>LS_PITCH||
+    (src&7)||(dst&7)||(sp&7)||(dp&7)||sp<w*2||dp<w*2||
+    src>=ls_extent(s)||dst>=ls_extent(s)||code>255||
+    (!red_allowed(REL_LIBRARY,code)&&!(s->direct&&code==0x0c&&src==LS_INPUT&&dst==LS_OUTPUT&&sp==LS_PITCH&&dp==LS_PITCH&&w==WIDTH&&h==HEIGHT)))return ls_fault(s,ROP_BAD_RANGE);
+ se=src+(h-1)*sp+w*2;de=dst+(h-1)*dp+w*2;
+ if((s->direct&&(se>ls_end_bank(s)||de>ls_end_bank(s)))||!ls_span_mode(s,src,se,0)||!ls_span_mode(s,dst,de,1)||!(se<=dst||de<=src))return ls_fault(s,ROP_BAD_RANGE);
+ stride=(dp<<16)|sp;size=((w-1)<<16)|h;
+ if(grouped){
+  /* Grouping ONLY within a tiled phase: immutable bank source,
+   * distinct raster tiles on OUT. All dependency boundaries fence. */
+  if(s->direct<2||(src!=LS_A&&src!=ls_b(s)&&src!=ls_c(s))||dst<LS_OUTPUT||
+     dst>=LS_OUTPUT+VRAM_FRAME_BYTES||sp!=ls_tw(s)*2||dp!=LS_PITCH)return ls_fault(s,ROP_BAD_RANGE);
+  off=dst-LS_OUTPUT;x=(off%LS_PITCH)/2;y=off/LS_PITCH;
+  if(x%ls_tw(s)||y%ls_th(s)||w!=(WIDTH-x<ls_tw(s)?WIDTH-x:ls_tw(s))||h!=(HEIGHT-y<ls_th(s)?HEIGHT-y:ls_th(s)))
+   return ls_fault(s,ROP_BAD_RANGE);
+  slots=1+(sh->src!=src)+(sh->dst!=dst)+(sh->stride!=stride)+(sh->size!=size)+(sh->code!=code);
+  e=ls_reserve(l,s,sh,slots);if(e)return e;
+ }
+ if(sh->src!=src){ls_reg(l,s,R_SRC,s->base+src);sh->src=src;}
+ if(sh->dst!=dst){ls_reg(l,s,R_DST,s->base+dst);sh->dst=dst;}
+ if(sh->stride!=stride){ls_reg(l,s,R_STRIDE,stride);sh->stride=stride;}
+ if(sh->size!=size){ls_reg(l,s,R_SIZE,size);sh->size=size;}
+ if(sh->code!=code){ls_reg(l,s,R_CMD,(ROP_CMD&~(255u<<17))|(code<<17));sh->code=code;}
+ ls_reg(l,s,R_DXY,0);s->rop.triggers++;
+ s->rop_rect_bytes+=w*h*2u;
+ if(grouped){s->grouped_blits++;return 0;}
+ e=ls_wait(l,s);return e;
+}
+static int ls_blit(struct fifo_link *l,struct local_scene *s,struct ls_shadow *sh,
+                   unsigned src,unsigned dst,unsigned sp,unsigned dp,unsigned w,unsigned h,unsigned code)
+{ return ls_blit_mode(l,s,sh,src,dst,sp,dp,w,h,code,0); }
+static int ls_setup(struct fifo_link *l,struct local_scene *s,struct ls_shadow *sh,RopWord pattern)
+{
+ int e;
+ *sh=(struct ls_shadow){~0u,~0u,~0u,~0u,256,0};
+ ls_reg(l,s,R_CMD,ROP_NOP);e=ls_wait(l,s);if(e)return e;
+ ls_reg(l,s,R_PAT0,~0u);ls_reg(l,s,R_PAT1,~0u);
+ ls_reg(l,s,R_BG,pattern);ls_reg(l,s,R_FG,pattern);
+ ls_reg(l,s,R_SXY,0);return ls_wait(l,s);
+}
+static int ls_stop_rop(struct fifo_link *l,struct local_scene *s)
+{ ls_reg(l,s,R_CMD,ROP_NOP);return ls_wait(l,s); }
+static int ls_open_budget(struct fifo_link *l,struct local_scene *s,unsigned base,unsigned keep,RopWord *backup,unsigned direct,unsigned budget)
+{
+ unsigned i;int e;struct atlas_plan plan={0};
+ if(s->active||s->faulted||direct>3||!backup||
+    (direct==3?atlas_select(budget,&plan)||!ls_valid_extent(base,plan.bytes):!ls_valid_base_mode(base,direct))||
+    (keep!=0&&keep!=DELTA_GRADIENTS&&keep!=DELTA_ALL)||red_verify(&red_demo)||
+    (direct&&(direct_verify(&direct_demo)||direct_demo.target!=red_demo.target)))return ROP_BAD_RANGE;
+ if((l->io->read_reg(l->io->ctx,R_FUNC)&0x11u)!=0x11u)return ROP_NOT_READY;
+ *s=(struct local_scene){0};s->base=base;s->keep=keep;s->direct=direct;s->atlas=plan;
+ e=ls_wait(l,s);if(e)return e;
+ for(i=0;i<ls_extent(s);i+=4)backup[i/4]=ls_read(l,s,i);
+ for(i=0;i<ls_extent(s);i+=4)ls_write(l,s,i,ls_seed_mode(s,i));
+ s->active=1;
+ for(i=0;i<ls_extent(s);i+=4)if(ls_read(l,s,i)!=ls_seed_mode(s,i))return ls_fault(s,ROP_MISMATCH);
+ return 0;
+}
+static int ls_open_mode(struct fifo_link *l,struct local_scene *s,unsigned base,unsigned keep,RopWord *backup,unsigned direct)
+{ return ls_open_budget(l,s,base,keep,backup,direct,ATLAS_DEFAULT_KIB); }
+static int ls_open(struct fifo_link *l,struct local_scene *s,unsigned base,unsigned keep,RopWord *backup)
+{ return ls_open_mode(l,s,base,keep,backup,0); }
+static void ls_add_stats(struct fifo_stats *a,const struct fifo_stats *b)
+{
+ a->polls+=b->polls;a->waits+=b->waits;a->fences+=b->fences;
+ a->busy_grants+=b->busy_grants;a->writes+=b->writes;a->triggers+=b->triggers;
+}
+/* One render, full local clear and postprocess. D is a view of the
+ * immutable input frame; X is copied to a separate output frame.
+ * No CPU pixel data transfer inside this function. Guards are read
+ * after the final fence; all intermediate work stays resident. */
+static int ls_render(struct fifo_link *l,struct local_scene *s,const Scene *scene,
+                     struct stream_work *work,Word sky,struct stream_report *report)
+{
+ struct stream_sink sink={0};struct ls_shadow sh;struct rop_io *io=l->io;
+ RopWord bg=stream_rgb555(sky);unsigned tx,ty,rows,off,j,src,sp,cols,tw=ls_tw(s),th=ls_th(s);int e;
+ if(!s->active||s->faulted||!scene||!scene->ready||!work)return ROP_BAD_RANGE;
+ *report=(struct stream_report){0};s->ready=0;sink.link=l;
+ e=ls_wait(l,s);if(e)return e;
+ bg|=bg<<16;
+ e=ls_setup(l,s,&sh,bg);if(e)return e;
+ /* 0xF0 copies the pattern; the distinct source is in-bounds even
+  * on hardware that fetches it despite the truth table. */
+ e=ls_blit(l,s,&sh,LS_OUTPUT,LS_INPUT,LS_PITCH,LS_PITCH,WIDTH,HEIGHT,0xf0);if(e)return e;
+ e=ls_stop_rop(l,s);if(e)return e;
+ io->write_reg(io->ctx,T_CMD,TRI_NOP);sink.stats.writes++;
+ e=fifo_wait(l,&sink.stats,FIFO_DEPTH,1);if(e)goto tri_fault;
+ io->write_reg(io->ctx,T_DST,s->base+LS_INPUT);
+ io->write_reg(io->ctx,T_CLIPX,WIDTH-1);io->write_reg(io->ctx,T_CLIPY,HEIGHT-1);
+ io->write_reg(io->ctx,T_STRIDE,LS_PITCH<<16);io->write_reg(io->ctx,T_CMD,TRI_CMD);sink.stats.writes+=5;
+ e=fifo_wait(l,&sink.stats,FIFO_DEPTH,1);if(e)goto tri_fault;
+ fifo_begin(&sink.state,s->keep);
+ e=stream_scene(scene,work,stream_fifo_emit,&sink,&report->geometry);if(e)goto tri_fault;
+ e=fifo_fence(l,&sink.state,&sink.stats);if(e)goto tri_fault;
+ io->write_reg(io->ctx,T_CMD,TRI_NOP);sink.stats.writes++;
+ e=fifo_wait(l,&sink.stats,FIFO_DEPTH,1);if(e)goto tri_fault;
+ report->fifo=sink.stats;report->submitted=sink.state.submitted;report->completed=sink.state.completed;
+ ls_add_stats(&s->tri,&sink.stats);
+ e=ls_setup(l,s,&sh,ROP_PATTERN);if(e)return e;
+ if(!s->c_valid){
+  e=ls_blit(l,s,&sh,LS_A,ls_c(s),tw*2,tw*2,tw,th,0xcc);if(e)return e;
+  e=ls_blit(l,s,&sh,ls_b(s),ls_c(s),tw*2,tw*2,tw,th,0x66);if(e)return e;
+  s->c_valid=1;s->c_builds++;
+ }
+ if(s->direct){
+  e=ls_blit(l,s,&sh,LS_INPUT,LS_OUTPUT,LS_PITCH,LS_PITCH,WIDTH,HEIGHT,direct_demo.init);if(e)return e;
+  for(j=0;j<direct_demo.count;j++){
+   switch(direct_demo.step[j].source){
+   case RED_A:src=LS_A;break;
+   case RED_B:src=ls_b(s);break;
+   case RED_C:src=ls_c(s);break;
+   case RED_D:
+    e=ls_blit(l,s,&sh,LS_INPUT,LS_OUTPUT,LS_PITCH,LS_PITCH,WIDTH,HEIGHT,direct_demo.step[j].code);
+    if(e)return e;
+    continue;
+   default:return ls_fault(s,ROP_BAD_RANGE);
+   }
+   for(ty=0;ty<HEIGHT;ty+=th)for(tx=0;tx<WIDTH;tx+=tw){
+    rows=HEIGHT-ty<th?HEIGHT-ty:th;cols=WIDTH-tx<tw?WIDTH-tx:tw;off=ty*LS_PITCH+tx*2;
+    e=ls_blit_mode(l,s,&sh,src,LS_OUTPUT+off,tw*2,LS_PITCH,cols,rows,direct_demo.step[j].code,s->direct>=2);if(e)return e;
+   }
+   if(s->direct>=2){e=ls_phase_fence(l,s,&sh);if(e)return e;}
+  }
+  s->tiles+=((HEIGHT+th-1)/th)*((WIDTH+tw-1)/tw);
+ }else for(ty=0;ty<HEIGHT;ty+=ROP_HEIGHT)for(tx=0;tx<WIDTH;tx+=ROP_WIDTH){
+  rows=HEIGHT-ty<ROP_HEIGHT?HEIGHT-ty:ROP_HEIGHT;off=ty*LS_PITCH+tx*2;
+  e=ls_blit(l,s,&sh,LS_INPUT+off,LS_X,LS_PITCH,ROP_PITCH,ROP_WIDTH,rows,0xcc);if(e)return e;
+  for(j=0;j<red_demo.count;j++){
+   switch(red_demo.step[j].source){
+   case RED_A:src=LS_A;sp=ROP_PITCH;break;
+   case RED_B:src=LS_B;sp=ROP_PITCH;break;
+   case RED_C:src=LS_C;sp=ROP_PITCH;break;
+   case RED_D:src=LS_INPUT+off;sp=LS_PITCH;break;
+   default:return ls_fault(s,ROP_BAD_RANGE);
+   }
+   e=ls_blit(l,s,&sh,src,LS_X,sp,ROP_PITCH,ROP_WIDTH,rows,red_demo.step[j].code);if(e)return e;
+  }
+  e=ls_blit(l,s,&sh,LS_X,LS_OUTPUT+off,ROP_PITCH,LS_PITCH,ROP_WIDTH,rows,0xcc);if(e)return e;
+  s->tiles++;
+ }
+ e=ls_stop_rop(l,s);if(e)return e;
+ e=ls_guards(l,s);if(e)return e;
+ s->frames++;s->ready=1;return 0;
+tri_fault:
+ ls_add_stats(&s->tri,&sink.stats);return ls_fault(s,e);
+}
+/* Explicit snapshot validates against the raw input surface and
+ * the independent truth table, then converts RGB555 -> RGB565
+ * for existing ABI. No claim about geometry correctness on target. */
+static int ls_snapshot(struct fifo_link *l,struct local_scene *s,Word *image)
+{
+ unsigned i,idx,x,y;RopWord d,w,expected;int e;
+ if(!s->active||s->faulted||!s->ready||!image)return ROP_BAD_RANGE;
+ e=ls_wait(l,s);if(e)return e;
+ e=ls_guards(l,s);if(e)return e;
+ for(i=0;i<VRAM_FRAME_BYTES;i+=4){
+  y=i/LS_PITCH;x=i%LS_PITCH;idx=(y%ROP_HEIGHT)*ROP_PITCH+x%ROP_PITCH;
+  d=ls_read(l,s,LS_INPUT+i);w=ls_read(l,s,LS_OUTPUT+i);s->frame_read+=8;
+  expected=rel_reference(red_demo.target,ROP_PATTERN,ls_seed(LS_A+idx),ls_seed(LS_B+idx),d);
+  if(w!=expected)return ls_fault(s,ROP_MISMATCH);
+  image[i/2]=stream_rgb565((Word)(w&0x7fff));image[i/2+1]=stream_rgb565((Word)((w>>16)&0x7fff));
+ }
+ s->snapshots++;return 0;
+}
+static int ls_close(struct fifo_link *l,struct local_scene *s,const RopWord *backup)
+{
+ unsigned i;int e;
+ if(!s->active||!backup)return ROP_BAD_RANGE;
+ if(s->faulted)return DELTA_FAULT;
+ e=ls_wait(l,s);if(e)return e;
+ e=ls_guards(l,s);if(e)return e;
+ for(i=0;i<ls_bank_bytes(s);i+=4){
+  if(ls_read(l,s,LS_A+i)!=ls_seed_mode(s,LS_A+i)||ls_read(l,s,ls_b(s)+i)!=ls_seed_mode(s,ls_b(s)+i)||
+     (s->c_valid&&ls_read(l,s,ls_c(s)+i)!=(ls_seed_mode(s,LS_A+i)^ls_seed_mode(s,ls_b(s)+i))))return ls_fault(s,ROP_MISMATCH);
+ }
+ for(i=0;i<ls_extent(s);i+=4)ls_write(l,s,i,backup[i/4]);
+ for(i=0;i<ls_extent(s);i+=4)if(ls_read(l,s,i)!=backup[i/4])return ls_fault(s,ROP_RESTORE);
+ s->active=s->ready=s->c_valid=0;return 0;
+}
+#endif
