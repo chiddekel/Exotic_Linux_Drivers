@@ -1,0 +1,18 @@
+pairs=32640 best=18097
+mask=3 reachable=23104
+mask=7 reachable=33856
+mask=11 reachable=57600
+mask=15 reachable=65536
+codes=3 16 61 66
+hist 0:1 1:12 2:131 3:1034 4:5558 5:15569 6:22564 7:16110 8:4245 9:312
+passes=388375 cmd=306892 src=333426 needsX=48749 needsD=61700 both=45916 mean=5.926132202 meanWrites=15.696609497
+codes=256
+hist 0:1 1:735 2:19872 3:36096 4:8832
+passes=184095 cmd=183279 src=184095 needsX=37376 needsD=34790 both=18816 mean=2.809066772 meanWrites=8.414749146
+codes=36 11 14 15 16 19 1a 41 44 45 46 49 4a 51 54 55 56 59 5a 61 64 65 66 69 6a 91 94 95 96 99 9a a1 a4 a5 a6 a9 aa
+hist 0:1 1:111 2:3336 3:27800 4:33136 5:1152
+passes=228487 cmd=220738 src=211028 needsX=43765 needsD=40743 both=26500 mean=3.486434937 meanWrites=10.074661255
+codes=32 6b 6e 8a 95 96 98 99 9d a6 a9 b2 b6 b8 b9 bb be cb cd ce d7 d9 db dc dd de e6 e7 e9 eb ec ed ee
+hist 0:1 1:105 2:3899 3:33132 4:28399
+passes=220895 cmd=217408 src=211905 needsX=45113 needsD=38990 both=25485 mean=3.370590210 meanWrites=9.921386719
+alternate xCount=41684 dCount=61524 bothCount=39056 commands=307795 sourceWrites=331257
