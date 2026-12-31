@@ -29,6 +29,7 @@
 #include "iodev.h"
 #include "vgaemu.h"
 #include "phd.h"
+#include "vs3d_fill.h"
 #include "vs3d_out.h"
 #include "vs3d_phd.h"
 
@@ -80,21 +81,35 @@ static int is_game(char *c)
          !memcmp(c + CODE_PRINT, "\x53\x51\x52\x8b\x15", 5) && c[CODE_PRINT + 9] == (char)0xbb;
 }
 
-/* The program is somewhere in the protected mode memory of DOS/4GW. */
-static int search(void)
+/* The program is somewhere in the protected mode memory of DOS/4GW. A look through all of it takes
+ * a Pentium half a second, so in another game it happens once: `again` or new memory repeats it. */
+static int search(int again)
 {
+  static unsigned looked;	/* at which memory */
+  unsigned memory = 0;
   FILE *f = fopen("/proc/self/maps", "r");
   unsigned long from, to, p;
   char line[300], prot[5], *found = NULL;
   unsigned first;
 
   memcpy(&first, draw_was, 4);
+  while (f && fgets(line, sizeof(line), f))
+    if (sscanf(line, "%lx-%lx %4s", &from, &to, prot) == 3 && from >= 0x100000 && to - from >= 0x50000)
+      memory = (memory << 5 | memory >> 27) ^ from ^ to << 1;
+  if (!again && memory == looked) {
+    if (f) fclose(f);
+    return 0;
+  }
+  looked = memory;
+  if (f) rewind(f);
   while (f && !found && fgets(line, sizeof(line), f)) {
     if (sscanf(line, "%lx-%lx %4s", &from, &to, prot) != 3 || prot[0] != 'r' || prot[1] != 'w' ||
         from < 0x100000 || to - from < 0x50000 || strstr(line, ".so") || strstr(line, "/dev/fb") || strstr(line, "/dev/mem"))
       continue;
     for (p = from; p + 0x40000 < to; p += 4)
-      if (*(unsigned *)p == first && !memcmp((char *)p, draw_was, sizeof(draw_was)) && p >= from + CODE_DRAW - CODE_COPY &&
+      if (*(unsigned *)p == VS3D_FILL_FIRST && p >= from + 0x10000)
+        vs3d_fill_look((char *)p, (char *)from, (char *)to);
+      else if (*(unsigned *)p == first && !memcmp((char *)p, draw_was, sizeof(draw_was)) && p >= from + CODE_DRAW - CODE_COPY &&
           p - CODE_DRAW + CODE_PRINT + 64 < to && is_game((char *)p - CODE_DRAW)) {
         found = (char *)p - CODE_DRAW;
         break;
@@ -316,6 +331,7 @@ static void hook(void)
 
 int vs3d_phd_update(int graphics)
 {
+  static int entered;	/* graphics since the last search */
   const char *s;
   double t;
 
@@ -337,9 +353,11 @@ int vs3d_phd_update(int graphics)
   t = now();
   if (!code && graphics && t - last_search > 1) {
     last_search = t;
-    if (search()) hook();
+    if (search(!entered)) hook();
     else code = NULL;
+    entered = 1;
   }
+  if (!graphics) entered = 0;
   if (!potok) return 0;
   if (graphics && t - last_list < 0.5) return 1;
   /* The game shows something else: a loading picture, or its end. */

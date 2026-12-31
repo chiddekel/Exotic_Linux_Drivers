@@ -40,8 +40,9 @@ pixels differ by more than 48 of 255; the card is about 4 of 255 darker.
 
 - DOSBox emulates the processor on the processor. No driver changes that.
 - `frameskip=2` in DOSBox limits every game to 70 / 3 = 23.3 pictures per second.
-- DOSEMU runs the code of the game directly, but after each picture it skips `updatefreq` ticks of
-  about 109 per second. The default 8 is the reason for 10 pictures per second, not the card.
+- DOSEMU runs the code of the game directly, but after each picture of SDL it skips `updatefreq` ticks.
+  A tick should be 9.2 ms; the timer of the guest (250 Hz) makes it 12 ms. The default 8 is the reason for
+  10 pictures per second, not the card. `updatefreq 2` means one picture in 48 ms, at most 21 per second.
 - With `updatefreq 2` the time for the picture itself is next: 8 bit pixels are converted to 16 bit
   by the CPU, then copied to the card by the CPU.
 
@@ -82,19 +83,35 @@ immediately. Then the game got almost no time, and Tomb Raider could stand still
 
 ## Descent II, Terminal Velocity and Whiplash through Potok
 
-Played on 2026-12-31 in 86Box by `gameprobe` with key presses, 320x200, `updatefreq 2`. Pictures/s are
-those that differ from the one before, counted by the picture output itself (`VS3D_OUT_LOG`). The CPU
-draws the 3D; Potok only brings the finished picture to the card, about 2 ms each.
+Played on 2026-12-31 in 86Box (not on a real card) by `gameprobe` with key presses, 320x200. Pictures/s
+are those that differ from the one before, counted by the picture output itself (`VS3D_OUT_LOG`)
+over 5 seconds each; the range is the slowest and the fastest of these in play.
 
-| Game | Start | Reached | Pictures/s |
-|---|---|---|---|
-| Terminal Velocity | `make velocity` | first mission, flying | 20 to 21 |
-| Descent II demo | `make descent2` | first level, flying and turning | 16 to 17.5 |
-| Whiplash demo | `make whiplash` | race, driving | 12 to 17 |
+| Game | Start | Reached | Before | Now |
+|---|---|---|---|---|
+| Terminal Velocity | `make velocity` | first mission, flying | 20 to 21 | 33 to 54 |
+| Descent II demo | `make descent2` | first level, flying and turning | 16 to 17.5 | 35 to 42 |
+| Whiplash demo | `make whiplash` | race, driving | 12 to 17 | 30 to 36 |
 
-- `updatefreq 1` gave Descent II 16 to 19 in one run, with more pictures sent twice.
-- Without Potok (`VS3D_OUT=0`), the name screen of Terminal Velocity had 16 to 17 instead of 21, but
-  `gameprobe` read the screen meanwhile and took a part of the CPU. In the mission it was not compared.
+What made the difference:
+
+- **No waiting.** Potok told DOSEMU after each picture to skip `updatefreq` ticks. It limits its own rate, so
+  it does not need that.
+- **One search.** `vs3d_phd.c` looked for the code of Tomb Raider in the memory of every game, each second,
+  for half a second. Now it looks once, and again only when the game has new memory.
+- **Whiplash: polygons** (`potok/spans.c`, `dosemu/vs3d_fill.c`). `eipprobe` showed 56 % of the time in the game's
+  two functions for textured polygons. They now call Potok, which draws into the buffer of the game:
+  4 cycles per pixel, a table instead of divisions. This is the processor, not the ViRGE. Compared with
+  the functions of the game on 20 000 random polygons: the same shape, except for 1 pixel at some edges of
+  polygons with holes that begin above the picture; the texture differs in 3 % (without
+  holes) and 6 % (with holes) of the pixels, by a small part of a texel. `VS3D_FILL=0` switches it off.
+- **Whiplash: finished pictures.** The game copied each picture to the VGA memory, where every page costs a
+  fault. Now it tells Potok when a picture is ready, and each one is shown exactly once.
+
+The game itself moves its world about 36 times per second, so Whiplash can't show more different pictures.
+A run with the profiler `eipprobe` had one interval of 28. Only the drawing of this demo version of
+Whiplash is known; another version plays as before, at the speed of its own functions.
+
 - Descent II and Terminal Velocity ask for a name first. Descent II: Esc skips the briefing. Terminal
   Velocity: Space.
 - Whiplash needs a car: "car", "Auto Ariel", Esc, "start". T accelerates, F brakes, Z and X steer.

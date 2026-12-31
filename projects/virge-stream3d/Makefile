@@ -7,14 +7,14 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-picturetest build/vs3d-relatebench build/vs3d-potok build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-picturetest build/vs3d-spanstest build/vs3d-relatebench build/vs3d-potok build/gameprobe build/eipprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
 .PHONY: FORCE check layers guest dosbox dosemu tombraider descent2 velocity whiplash in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
 
-check: layers build/potok build/relate build/relcompile build/plans build/host build/world build/view build/ptk build/level01.v3d
+check: layers build/spans build/potok build/relate build/relcompile build/plans build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
 	./build/potok build/potok
 	./build/relcompile --check
@@ -24,13 +24,18 @@ check: layers build/potok build/relate build/relcompile build/plans build/host b
 	./build/world build/level01.v3d
 	./build/view build/level01.v3d 2 1200
 	./build/ptk build/scene.ptk
+	./build/spans
 	python3 tools/report.py --self-test
 
+build/spans: tests/spans.c potok/spans.c $(HDR)
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tests/spans.c potok/spans.c -lm
+
 # Games and engines know Potok only, never the card.
-OVER_POTOK = $(wildcard engine/*.[ch] dosemu/*.[ch]) potok/potok.c potok/potok.h potok/cpu.c potok/relation.c potok/relation.h potok/picture.h \
+OVER_POTOK = $(wildcard engine/*.[ch] dosemu/*.[ch]) potok/potok.c potok/potok.h potok/cpu.c potok/relation.c potok/relation.h potok/picture.h potok/spans.c potok/spans.h \
 	demos/corridor.c demos/game.c demos/game.h demos/potok.c demos/scene.c demos/scene.h demos/scene_potok.c demos/walk.c
 layers:
-	@! grep -nE 'vs3d(_ioctl|_regs)?\.h|setup\.h|vs3d_[a-z_]+ *\(' $(OVER_POTOK) | grep -vE 'vs3d_(out|phd)_[a-z]+ *\(' || { echo "these files must use potok.h, not the card" >&2; exit 1; }
+	@! grep -nE 'vs3d(_ioctl|_regs)?\.h|setup\.h|vs3d_[a-z_]+ *\(' $(OVER_POTOK) | grep -vE 'vs3d_(out|phd|fill)_[a-z]+ *\(' || { echo "these files must use potok.h, not the card" >&2; exit 1; }
 
 POTOK = potok/potok.c potok/virge.c potok/cpu.c potok/relation.c
 # lib/vs3d.c with the software card of tests/card.c instead of /dev/vs3d
@@ -142,10 +147,14 @@ build/vs3d-relatebench: bench/relate.c $(POTOK) $(LIB) $(HDR)
 	$(GCC) -o $@ bench/relate.c $(POTOK) $(LIB) -lm -lrt
 build/vs3d-picturetest: tests/picture.c potok/picture.c $(HDR)
 	$(GCC) -o $@ tests/picture.c potok/picture.c -lrt
+build/vs3d-spanstest: tests/spans.c potok/spans.c $(HDR)
+	$(GCC) -o $@ tests/spans.c potok/spans.c -lm
 build/vs3d-relatetest: tests/relate.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/relate.c $(LIB) -lm -lrt
 build/gameprobe: bench/gameprobe.c
 	$(GCC) -o $@ bench/gameprobe.c -lrt
+build/eipprobe: bench/eipprobe.c
+	$(GCC) -o $@ bench/eipprobe.c -lrt
 build/vs3d-restore: tools/restore.c $(HDR)
 	$(GCC) -o $@ tools/restore.c
 
@@ -156,7 +165,7 @@ emulator-dir:
 triangle: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-triangle 0 triangle.ppm"
 fbtest: guest emulator-dir
-	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest && ./vs3d-picturetest"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest && ./vs3d-picturetest && ./vs3d-spanstest 300"
 potoktest: guest emulator-dir build/ptk
 	./build/ptk build/scene.ptk
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-potok --shot potok.ppm scene.ptk"
@@ -168,9 +177,9 @@ velocity: GAME = TV TV.EXE
 whiplash: GAME = WHIPLASH WHIP.EXE
 tombraider descent2 velocity whiplash: guest emulator-dir
 	@[ -f dosemu/build/libplugin_sdl.so ] || $(MAKE) dosemu
-	@mkdir -p build/game
-	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/game.sh build/game/
-	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/game "sh ./game.sh $(GAME)"
+	@mkdir -p dosemu/build/game
+	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/game.sh dosemu/build/game/
+	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 dosemu/build/game "sh ./game.sh $(GAME)"
 
 relatetest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-relatetest ALL+clock 200 && ./vs3d-relatetest BASE 5 && ./vs3d-planstest && ./vs3d-potoktest"
