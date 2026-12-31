@@ -378,6 +378,16 @@ static int below(struct phd *p, struct potok *g)
 	int i, x, y, tx, ty, step = s->width > 320 ? 2 : 1;
 	struct corner c[4];
 
+	if (s->below >= 0) {
+		const double white[3] = { 255, 255, 255 };
+		struct potok_link *l = potok_link(g, POTOK_RECALL, s->below);
+		struct corner q = { 0 };
+
+		q.g = s->shade * 256;
+		place(p, &l->p[0], &q, white);
+		p->n.recalled++;
+		return 0;
+	}
 	for (i = 0; i < s->width * s->height / 4 && !any; i += 64)
 		any = w[i] | w[i + 21] | w[i + 43];
 	memset(c, 0, sizeof(c));

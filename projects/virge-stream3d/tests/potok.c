@@ -102,7 +102,7 @@ static void test_laws(void)
 
 		texels[i] = (spot & 0x7fff) | (spot % 3 ? 0x8000 : 0);
 	}
-	for (law = 0; law < POTOK_LAWS; law++) {
+	for (law = 0; law <= POTOK_MIX; law++) {
 		n = laws(&potok_virge, law, a) || laws(&potok_cpu, law, b) ? -1 : differ(2);
 		sprintf(what, "law \"%s\": %d of %d pixels differ", name[law], n, PIXELS);
 		result(n >= 0 && n < PIXELS / 100, what);
@@ -190,7 +190,7 @@ static void make_list(void)
 static int list(const struct potok_executor *how, unsigned short *out, struct phd_stats *n)
 {
 	struct phd_scene s = { (const unsigned (*)[2])item, items, pages, sprites, light, palette, palette,
-			       screen, 320, 200, 0, 0 };
+			       screen, 320, 200, 0, 0, -1, 0 };
 	struct potok *p = potok_open(how, NULL);
 	struct phd *d = phd_open();
 	int bad;
@@ -243,6 +243,60 @@ static void test_list(const char *save)
 	result(!bad && n.unknown == 1, "an unknown record is counted, not drawn");
 }
 
+/* --- A state that is kept, and is below later ones */
+
+static int kept(const struct potok_executor *how, int light, int first, unsigned short *out)
+{
+	static unsigned short was[PIXELS];
+	struct potok *p = potok_open(how, NULL);
+	int k, i, bad, early = potok_keep(p), form = potok_form(p, texels);
+
+	for (i = bad = 0; i < 4 && !bad; i++) {		/* 2 of them so that both buffers are used */
+		k = i == 2 ? potok_keep(p) : -1;
+		bad = potok_begin(p) || (i == 2 && k < 0);
+		cover(p, 40 * i, 200 - 50 * i, 90);
+		if (i == 1) {
+			struct potok_link *l = potok_link(p, POTOK_FORM, form);
+			struct potok_point v[3] = { { 20, 10, 0, 0 }, { 300, 40, 127, 0 }, { 100, 230, 0, 127 } };
+
+			memcpy(l->p, v, sizeof(v));
+		}
+		bad |= potok_commit(p);
+		if (i == 1)
+			bad |= potok_observe(p, was);
+	}
+	bad |= potok_begin(p);
+	if (!first)
+		cover(p, 255, 255, 255);
+	{
+		struct potok_link *l = potok_link(p, POTOK_RECALL, 0);
+
+		l->p[0].r = l->p[0].g = l->p[0].b = light;
+	}
+	bad |= potok_commit(p) || potok_observe(p, out);
+	if (light == 255 && memcmp(was, out, sizeof(was)) && first)
+		bad = 1;
+	potok_forget(p, 0);
+	bad |= potok_begin(p);
+	potok_link(p, POTOK_RECALL, 0);
+	bad |= !potok_commit(p) || potok_keep(p) != 0;
+	potok_close(p);
+	return bad || early >= 0;
+}
+
+static void test_kept(void)
+{
+	static const int light[4] = { 255, 255, 128, 40 };
+	char what[100];
+	int i, n;
+
+	for (i = 0; i < 4; i++) {
+		n = kept(&potok_virge, light[i], i != 1, a) || kept(&potok_cpu, light[i], i != 1, b) ? -1 : differ(1);
+		sprintf(what, "a kept state with light %d%s: %d pixels differ", light[i], i == 1 ? ", not first" : "", n);
+		result(n >= 0 && n < PIXELS / 200, what);
+	}
+}
+
 /* --- Mistakes are told, not shown */
 
 static void test_mistakes(void)
@@ -274,6 +328,7 @@ int main(int argc, char **argv)
 {
 	test_laws();
 	test_list(argc > 1 ? argv[1] : NULL);
+	test_kept();
 	test_mistakes();
 	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);
 	return failed != 0;

@@ -61,7 +61,13 @@ pixels differ by more than 48 of 255; the card is about 4 of 255 darker.
 - Games other than Tomb Raider need their own key presses to get into a level.
 - 8 bits per pixel on `/dev/fb0`: DOSEMU stops while it still shows text.
 - `fbset -depth 16` before the start gives wrong colours in the game.
-- With the ViRGE drawing, the inventory has a black background instead of the dimmed scene: the
-  game copies the last picture of the CPU, and the CPU did not draw one.
-- `engine/phd.c` and the two new triangle commands (`CMD_LIT_KEY`, `CMD_MIX`) have no test of their
-  own yet; they were checked by comparing pictures of the game.
+- The polygon list of other games is not known, so they get no 3D from the card.
+
+## Inventory
+
+The game copies its screen buffer for the dimmed background of the inventory. That buffer is empty when
+Potok draws, so the background was black. Now DOSEMU sees both moments, the saving and the drawing of
+the saved screen (two port writes that fit into the length of the old code), and Potok keeps its last
+state (`potok_keep()`) and draws it again with the game's shade (`POTOK_RECALL`). On the ViRGE the 2D
+engine copies the state inside the video memory; no pixel passes the CPU. In 86Box, the mean
+brightness of the picture is 43 of 255, that of the game drawn by the CPU in another run is 46.

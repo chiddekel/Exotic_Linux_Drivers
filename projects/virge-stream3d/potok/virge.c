@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Runs Potok on an S3 ViRGE: triangles of its 3D engine, forms in its memory. The only file
  * between the games and the card. */
-#include <stddef.h>
+#include <stdlib.h>
 #include "potok.h"
 #include "../lib/vs3d.h"
 
@@ -9,24 +9,142 @@
 typedef char same_point[sizeof(struct potok_point) == sizeof(struct vs3d_vertex) ? 1 : -1];
 typedef struct vs3d_vertex vertex;	/* read in another file only */
 
-static void *open_card(const struct potok_options *o)
-{
-	struct vs3d *g = vs3d_open(vs3d_config_find("ALL+clock"));
+/* A kept state is six surfaces in video memory. The 2D engine copies it there from the buffer on
+ * the screen, together with the next transition; no pixel comes near the processor. */
+enum { KEPT = 2, TILES = 6 };
+struct kept {
+	int used, copied;	/* copied: by a transition that was committed */
+	int tile[TILES];
+};
+struct card {
+	struct vs3d *g;
+	struct kept kept[KEPT];
+	int first;		/* no link of this transition was given yet */
+};
 
-	if (!g)
-		return NULL;
-	vs3d_pace(g, o->retraces ? o->retraces : 1);
-	vs3d_frame_limit(g, o->forms ? o->forms : VS3D_FRAME_TEXTURES);
-	return g;
+static int tile_width(int i) { return i % 3 == 2 ? POTOK_WIDTH - 2 * POTOK_SIDE : POTOK_SIDE; }
+static int tile_height(int i) { return i / 3 ? POTOK_HEIGHT - POTOK_SIDE : POTOK_SIDE; }
+
+static int copy(struct card *c, int dst, int src, int dx, int dy, int sx, int sy, int i)
+{
+	struct vs3d_op o = { 0 };
+
+	if (dst < 0 || src < 0)
+		return -1;
+	o.dst = dst;
+	o.src = src;
+	o.rop = 0xcc;
+	o.dx = dx, o.dy = dy;
+	o.sx = sx, o.sy = sy;
+	o.w = tile_width(i), o.h = tile_height(i);
+	return vs3d_op(c->g, &o);
 }
 
-static void close_card(void *x) { vs3d_close(x); }
-static int form(void *x, const unsigned short *pixels) { return vs3d_texture(x, pixels); }
-static void changed(void *x, int tex) { vs3d_texture_changed(x, tex); }
-static int begin(void *x) { return vs3d_begin(x); }
-
-static int links(void *x, const struct potok_link *l, int n)
+static void *open_card(const struct potok_options *o)
 {
+	struct card *c = calloc(1, sizeof(*c));
+	struct vs3d *g = c ? vs3d_open(vs3d_config_find("ALL+clock")) : NULL;
+
+	if (!g) {
+		free(c);
+		return NULL;
+	}
+	c->g = g;
+	vs3d_pace(g, o->retraces ? o->retraces : 1);
+	vs3d_frame_limit(g, o->forms ? o->forms : VS3D_FRAME_TEXTURES);
+	return c;
+}
+
+static void close_card(void *x)
+{
+	struct card *c = x;
+
+	vs3d_close(c->g);
+	free(c);
+}
+
+static int form(void *x, const unsigned short *pixels) { return vs3d_texture(((struct card *)x)->g, pixels); }
+static void changed(void *x, int tex) { vs3d_texture_changed(((struct card *)x)->g, tex); }
+
+static void forget(void *x, int kept)
+{
+	struct card *c = x;
+	int i;
+
+	for (i = 0; i < TILES && c->kept[kept].used; i++)
+		if (c->kept[kept].tile[i] >= 0)
+			vs3d_surface_free(c->g, c->kept[kept].tile[i]);
+	c->kept[kept].used = 0;
+}
+
+static int keep(void *x)
+{
+	struct card *c = x;
+	int k, i;
+
+	for (k = 0; k < KEPT && c->kept[k].used; k++)
+		;
+	if (k == KEPT)
+		return -1;
+	c->kept[k].used = 1;
+	c->kept[k].copied = 0;
+	for (i = 0; i < TILES; i++)
+		c->kept[k].tile[i] = -1;
+	for (i = 0; i < TILES; i++) {
+		c->kept[k].tile[i] = vs3d_surface(c->g);
+		if (c->kept[k].tile[i] < 0) {
+			forget(x, k);
+			return -1;
+		}
+	}
+	return k;
+}
+
+static int begin(void *x)
+{
+	struct card *c = x;
+	int k, i, bad = vs3d_begin(c->g);
+
+	c->first = 1;
+	for (k = 0; k < KEPT; k++)
+		for (i = 0; i < TILES && !bad && c->kept[k].used && !c->kept[k].copied; i++)
+			bad = copy(c, vs3d_slot(c->g, c->kept[k].tile[i]), VS3D_PREVIOUS, 0, 0,
+				   i % 3 * POTOK_SIDE, i / 3 * POTOK_SIDE, i);
+	return bad;
+}
+
+static int recall(struct card *c, const struct potok_link *l)
+{
+	const struct potok_point *p = &l->p[0];
+	const struct kept *k = &c->kept[l->form];
+	int i, j, bad = 0;
+
+	if (l->form < 0 || l->form >= KEPT || !k->used)
+		return -1;
+	for (i = 0; i < TILES && !bad; i++) {
+		double x = i % 3 * POTOK_SIDE, y = i / 3 * POTOK_SIDE, w = tile_width(i), h = tile_height(i);
+		struct vs3d_vertex q[4] = { { x, y, 0, 0 }, { x + w, y, w, 0 }, { x + w, y + h, w, h }, { x, y + h, 0, h } };
+
+		/* Copies come before all triangles, so only the first link can be one. */
+		if (c->first && p->r >= 255 && p->g >= 255 && p->b >= 255) {
+			bad = copy(c, VS3D_CURRENT, vs3d_slot(c->g, k->tile[i]), x, y, 0, 0, i);
+			continue;
+		}
+		for (j = 0; j < 4; j++)
+			q[j].r = p->r, q[j].g = p->g, q[j].b = p->b;
+		for (j = 0; j < 2 && !bad; j++) {
+			struct vs3d_vertex v[3] = { q[0], q[1 + j], q[2 + j] };
+
+			bad = vs3d_triangle_lit(c->g, v, k->tile[i]);
+		}
+	}
+	return bad;
+}
+
+static int links(void *of, const struct potok_link *l, int n)
+{
+	struct card *c = of;
+	struct vs3d *x = c->g;
 	int bad = 0;
 
 	for (; n-- && !bad; l++) {
@@ -48,21 +166,36 @@ static int links(void *x, const struct potok_link *l, int n)
 		case POTOK_MIX:
 			bad = vs3d_triangle_mix(x, v, l->cover);
 			break;
+		case POTOK_RECALL:
+			bad = recall(c, l);
+			break;
 		default:
 			bad = -1;
 		}
+		c->first = 0;
 	}
 	return bad;
 }
 
-static int commit(void *x) { return vs3d_end(x); }
-static int observe(void *x, unsigned short *pixels) { return vs3d_read(x, pixels); }
+static int commit(void *x)
+{
+	struct card *c = x;
+	int k;
+
+	if (vs3d_end(c->g))
+		return -1;
+	for (k = 0; k < KEPT; k++)
+		c->kept[k].copied = 1;
+	return 0;
+}
+
+static int observe(void *x, unsigned short *pixels) { return vs3d_read(((struct card *)x)->g, pixels); }
 
 static void stats(void *x, struct potok_stats *out)
 {
 	struct vs3d_counters c;
 
-	vs3d_counters(x, &c);
+	vs3d_counters(((struct card *)x)->g, &c);
 	out->loads = c.uploads;
 	out->shown = c.shown;
 	out->late = c.late;
@@ -73,5 +206,5 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_virge = {
-	"virge", open_card, close_card, form, changed, begin, links, commit, observe, stats
+	"virge", open_card, close_card, form, changed, keep, forget, begin, links, commit, observe, stats
 };

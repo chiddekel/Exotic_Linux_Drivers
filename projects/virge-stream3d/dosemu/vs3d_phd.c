@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Makes the pictures of a DOS/4GW game that runs in DOSEMU transitions of Potok: the demo of Tomb Raider
  * (PC Zone, 1996). The game runs as it is up to the point where it has a sorted list of polygons
- * on the screen. There, two places of its code in memory are changed:
+ * on the screen. There, four places of its code in memory are changed:
  *
  *	sort the list; go to "draw"	->	sort the list; out PORT_LIST; go to "draw"
  *	call "copy to VGA"		->	out PORT_COPY; jump over it or not; call "copy to VGA"
+ *	save the screen			->	out PORT_KEEP; save the screen
+ *	draw the saved screen, darker	->	out PORT_BACK; draw the saved screen, darker
  *
- * DOSEMU sees the two port writes. At the first one this file gives the list to Potok and sets
- * its length to 0, so the CPU has nothing to fill. The file of the game stays unchanged, and only
+ * DOSEMU sees the port writes. At the first one this file gives the list to Potok and sets
+ * its length to 0, so the CPU has nothing to fill. The game saves the screen for the background of the
+ * inventory; its own buffer is empty then, so Potok keeps its last state instead. The file of the game stays unchanged, and only
  * code that is known byte for byte is touched. Any problem gives the work back to the game.
  *
  * POTOK=virge (default) or cpu: what runs the transitions.
@@ -15,7 +18,8 @@
  * VS3D_PHD_FREE=1 is for measurements: the game normally draws at most 30 pictures per second and
  * waits in between; with this it does not wait, and its clock runs wrongly.
  * VS3D_PHD_SHOT=N: every N pictures the game draws too, and both pictures are kept in the
- * directory VS3D_PHD_DIR: phd-NNNN-potok.ppm and phd-NNNN-cpu.ppm. */
+ * directory VS3D_PHD_DIR: phd-NNNN-potok.ppm and phd-NNNN-cpu.ppm. N below 0: the
+ * game does not draw then. With VS3D_PHD=count only the pictures of the game are kept. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,11 +31,12 @@
 #include "vs3d_out.h"
 #include "vs3d_phd.h"
 
-enum { PORT_LIST = 0xea, PORT_COPY = 0xeb };
+enum { PORT_LIST = 0xea, PORT_COPY = 0xeb, PORT_KEEP = 0xec, PORT_BACK = 0xed };
 
 /* Addresses in the program file. Code and data are moved by one distance each when it is loaded. */
 enum {
   CODE_DRAW = 0x10084, CODE_COPY = 0x1004f, CODE_WAIT = 0x1002e, CODE_PRINT = 0x3ecdc,
+  CODE_KEEP = 0x1a1e8, CODE_BACK = 0x1a245, DATA_SHADE = 0x71a30,
   DATA_PAGES = 0x98214, DATA_ITEMS = 0x98294, DATA_COUNT = 0xdd31c, DATA_SPRITES = 0x80694,
   DATA_LIGHT = 0xda9d4, DATA_PALETTE = 0x78bc0, DATA_SHOWN = 0x75da6, DATA_VIEW = 0xdd308,
   DATA_SCREEN = 0xdd5a4
@@ -41,7 +46,15 @@ static const unsigned char draw_new[12] = { 0xe8, 0x47, 0xeb, 0x02, 0, 0xe6, POR
 static const unsigned char copy_was[13] = { 0xe8, 0x15, 0x66, 0x03, 0, 0x89, 0xd0, 0x5a, 0x5b, 0xc3, 0x8d, 0x40, 0 };
 static const unsigned char copy_new[13] = { 0xe6, PORT_COPY, 0xeb, 0, 0xe8, 0x11, 0x66, 0x03, 0, 0x92, 0x5a, 0x5b, 0xc3 };
 
+/* Both in the length of the old code: a test that the instruction before it had already made, and a
+ * jump over a jump, make room for the port write. */
+static const unsigned char keep_was[16] = { 0x85, 0xc9, 0x7e, 0x0c, 0x43, 0x8a, 0x08, 0x40, 0x4a, 0x88, 0x4b, 0xff, 0x85, 0xd2, 0x7f, 0xf4 };
+static const unsigned char keep_new[16] = { 0x85, 0xc9, 0x7e, 0x0c, 0xe6, PORT_KEEP, 0x43, 0x8a, 0x08, 0x40, 0x4a, 0x88, 0x4b, 0xff, 0x7f, 0xf6 };
+static const unsigned char back_was[7] = { 0x83, 0xfa, 0x10, 0x75, 0x02, 0xeb, 0x1a };
+static const unsigned char back_new[7] = { 0xe6, PORT_BACK, 0x83, 0xfa, 0x10, 0x74, 0x1a };
+
 static char *code, *data;	/* add an address of the file */
+static int saved, drawn, kept = -1;	/* the game has saved the screen; drew it; what Potok keeps */
 static int ports, off = -1, shot, shot_every;
 static struct potok *potok;
 static const struct potok_executor *how;
@@ -101,6 +114,7 @@ static void give_up(const char *why)
   code[CODE_COPY + 3] = 0;
   if (potok) potok_close(potok);
   potok = NULL;
+  kept = -1;
   off = 1;
 }
 
@@ -114,10 +128,10 @@ static void report(double t)
   phd_stats(phd, &n);
   if (logfile && n.frames) {
     fprintf(logfile, "POTOK on %s: %.1f pictures/s, %.2f ms each (%.2f setup, %.2f upload, %.2f submit, %.2f wait): %u polygons, %u triangles, %.2f screens, %u tiles, %u uploads, "
-            "%u unknown, %u with picture, %u%% too bright, %u of %u late\n", how->name, n.frames / (t - since),
+            "%u unknown, %u with picture, %u%% too bright, %u recalled, %u of %u late\n", how->name, n.frames / (t - since),
             spent * 1e3 / n.frames, setup_time * 1e3 / n.frames, c.load_ns / 1e6 / n.frames,
             c.give_ns / 1e6 / n.frames, c.wait_ns / 1e6 / n.frames, n.polygons / n.frames, n.triangles / n.frames, c.area / n.frames / 76800,
-            n.tiles, c.loads, n.unknown, n.pictures, n.corners ? 100 * n.bright / n.corners : 0, c.late, c.shown);
+            n.tiles, c.loads, n.unknown, n.pictures, n.corners ? 100 * n.bright / n.corners : 0, n.recalled, c.late, c.shown);
     fflush(logfile);
   }
   since = t;
@@ -146,6 +160,12 @@ static void ppm(const char *who, const unsigned char *pixels, int width, int hei
   fclose(f);
 }
 
+static int transition(struct phd_scene *s, double *t1)
+{
+  s->below = drawn ? kept : -1;
+  return potok_begin(potok) || phd_draw(phd, potok, s) || (*t1 = now(), potok_commit(potok));
+}
+
 static void list(void)
 {
   static unsigned short image[POTOK_WIDTH * POTOK_HEIGHT];
@@ -157,6 +177,7 @@ static void list(void)
 
   if (count_only) {
     counted++;
+    shot = shot_every && ++number % abs(shot_every) == 0;
     counted_items += *(int *)(data + DATA_COUNT);
     if (t - since >= 5) {
       if (logfile) {
@@ -202,13 +223,29 @@ static void list(void)
     phd = phd_open();
     since = t;
   }
-  if (!phd || potok_begin(potok) || phd_draw(phd, potok, &s) || (t1 = now(), potok_commit(potok))) {
+  /* Kept from the saving on as long as the game draws it in every picture. */
+  if (kept >= 0 && (saved || !drawn)) {
+    potok_forget(potok, kept);
+    kept = -1;
+  }
+  if (saved) kept = potok_keep(potok);
+  s.shade = *(int *)(data + DATA_SHADE) >> 16;
+  if (phd && kept >= 0 && transition(&s, &t1)) {	/* there may be too little room for both */
+    potok_forget(potok, kept);
+    kept = -1;
+  } else if (phd && kept >= 0) {
+    goto done;
+  }
+  if (!phd || transition(&s, &t1)) {
     give_up("this transition is not possible");
     return;
   }
+done:
+  saved = drawn = 0;
   setup_time += t1 - t;
-  shot = shot_every && ++number % shot_every == 0;
+  shot = shot_every && ++number % abs(shot_every) == 0;
   if (shot && !potok_observe(potok, image)) ppm("potok", (unsigned char *)image, POTOK_WIDTH, POTOK_HEIGHT, NULL);
+  if (shot_every < 0) shot = 0;
   if (!shot) *(int *)(data + DATA_COUNT) = 0;
   code[CODE_COPY + 3] = 5;	/* nothing to copy to the VGA memory */
   last_list = now();
@@ -225,6 +262,10 @@ static void out(ioport_t port, Bit8u value)
 
     __asm__ __volatile__ ("fninit; fldcw %0" : : "m" (control));
     list();
+  } else if (port == PORT_KEEP) {
+    saved = 1;
+  } else if (port == PORT_BACK) {
+    drawn = 1;
   } else if (shot) {
     const unsigned char *screen = *(unsigned char **)(data + DATA_SCREEN);
 
@@ -245,18 +286,22 @@ static void hook(void)
     io.write_portb = out;
     io.handler_name = "vs3d polygon list";
     io.start_addr = PORT_LIST;
-    io.end_addr = PORT_COPY;
+    io.end_addr = PORT_BACK;
     io.irq = EMU_NO_IRQ;
     io.fd = -1;
     ports = port_register_handler(io, 0) ? -1 : 1;
   }
   if (ports < 0) {
-    error("vs3d: ports %#x and %#x are in use\n", PORT_LIST, PORT_COPY);
+    error("vs3d: ports %#x to %#x are in use\n", PORT_LIST, PORT_BACK);
     off = 1;
     return;
   }
   memcpy(code + CODE_COPY, copy_new, sizeof(copy_new));
   memcpy(code + CODE_DRAW, draw_new, sizeof(draw_new));
+  if (!memcmp(code + CODE_KEEP, keep_was, sizeof(keep_was)) && !memcmp(code + CODE_BACK, back_was, sizeof(back_was))) {
+    memcpy(code + CODE_KEEP, keep_new, sizeof(keep_new));
+    memcpy(code + CODE_BACK, back_new, sizeof(back_new));
+  }
   if (getenv("VS3D_PHD_FREE") && !memcmp(code + CODE_WAIT, "\x83\xf8\x02", 3)) code[CODE_WAIT + 2] = 0;
   if (logfile) {
     fprintf(logfile, "PHD game found, code %p, data %p\n", code + CODE_PRINT, data + DATA_COUNT);
@@ -295,6 +340,7 @@ int vs3d_phd_update(int graphics)
   /* The game shows something else: a loading picture, or its end. */
   potok_close(potok);
   potok = NULL;
+  kept = -1;
   if (!graphics) code = NULL;	/* the next program may be another one */
   return 0;
 }

@@ -8,7 +8,7 @@ enum { BATCH = 16 };	/* fits into the first cache of a Pentium */
 struct potok {
 	const struct potok_executor *how;
 	void *x;
-	int n, forms, failed;
+	int n, forms, failed, state;	/* state: there is one */
 	unsigned steps, links;
 	struct potok_link batch[BATCH];
 };
@@ -58,6 +58,9 @@ static void give(struct potok *p)
 	p->n = 0;
 }
 
+int potok_keep(struct potok *p) { return p->state ? p->how->keep(p->x) : -1; }
+void potok_forget(struct potok *p, int kept) { p->how->forget(p->x, kept); }
+
 int potok_begin(struct potok *p)
 {
 	p->n = 0;
@@ -87,6 +90,7 @@ int potok_commit(struct potok *p)
 	if (p->failed || p->how->commit(p->x))
 		return -1;
 	p->steps++;
+	p->state = 1;
 	return 0;
 }
 

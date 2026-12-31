@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "potok.h"
 
-enum { FORMS = 512, W = POTOK_WIDTH, H = POTOK_HEIGHT };
+enum { FORMS = 512, KEPT = 2, W = POTOK_WIDTH, H = POTOK_HEIGHT };
 
 struct cpu {
 	const unsigned short *form[FORMS];
@@ -20,6 +20,8 @@ struct cpu {
 	double area;
 	unsigned short state[2][W * H];
 	int now;		/* the finished one */
+	unsigned short kept[KEPT][W * H];
+	int used[KEPT];
 	int fd;
 	unsigned char *fb;
 	size_t bytes;
@@ -75,6 +77,22 @@ static int form(void *x, const unsigned short *pixels)
 
 static void changed(void *x, int f) { (void)x, (void)f; }
 static int begin(void *x) { (void)x; return 0; }
+
+static int keep(void *x)
+{
+	struct cpu *c = x;
+	int i;
+
+	for (i = 0; i < KEPT && c->used[i]; i++)
+		;
+	if (i == KEPT)
+		return -1;
+	c->used[i] = 1;
+	memcpy(c->kept[i], c->state[c->now], sizeof(c->kept[i]));
+	return i;
+}
+
+static void forget(void *x, int kept) { ((struct cpu *)x)->used[kept] = 0; }
 
 static int byte(double v) { return v < 0 ? 0 : v > 255 ? 255 : (int)v; }
 static int wide(int five) { return five << 3 | five >> 2; }
@@ -173,11 +191,37 @@ static void triangle(struct cpu *c, const struct potok_link *l)
 	}
 }
 
+static int recall(struct cpu *c, const struct potok_link *l)
+{
+	const struct potok_point *p = &l->p[0];
+	int light[3] = { byte(p->r), byte(p->g), byte(p->b) }, i, k;
+
+	if (l->form < 0 || l->form >= KEPT || !c->used[l->form])
+		return -1;
+	c->area += W * H;
+	for (i = 0; i < W * H; i++) {
+		int v = c->kept[l->form][i], out = 0;
+
+		for (k = 0; k < 3; k++) {
+			int five = v >> (10 - 5 * k) & 31;
+
+			out = out << 5 | (light[k] == 255 ? five : wide(five) * light[k] >> 11);
+		}
+		c->state[!c->now][i] = out;
+	}
+	return 0;
+}
+
 static int links(void *x, const struct potok_link *l, int n)
 {
-	for (; n--; l++)
-		triangle(x, l);
-	return 0;
+	int bad = 0;
+
+	for (; n-- && !bad; l++)
+		if (l->law == POTOK_RECALL)
+			bad = recall(x, l);
+		else
+			triangle(x, l);
+	return bad;
 }
 
 /* In the middle of the screen, each pixel twice in both directions if there is room. */
@@ -225,5 +269,5 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_cpu = {
-	"cpu", open_cpu, close_cpu, form, changed, begin, links, commit, observe, stats
+	"cpu", open_cpu, close_cpu, form, changed, keep, forget, begin, links, commit, observe, stats
 };

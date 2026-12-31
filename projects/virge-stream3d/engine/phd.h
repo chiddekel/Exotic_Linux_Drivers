@@ -22,10 +22,12 @@ struct phd_scene {
 	const unsigned char *picture;	/* what the game drew itself below the polygons */
 	int width, height;		/* of that picture */
 	int left, top;			/* of the 3D view in it */
+	int below;		/* what potok_keep() gave: it is below the polygons, not `picture`; -1: no */
+	int shade;		/* with it: number of the table in `light` */
 };
 
 struct phd_stats {
-	unsigned frames, polygons, triangles, unknown, tiles, pictures;
+	unsigned frames, polygons, triangles, unknown, tiles, pictures, recalled;
 	unsigned bright, corners;	/* corners lighter than the texture, which no law can show */
 };
 

@@ -13,6 +13,7 @@
  *
  * State:  320x240 colours, ZRGB1555. The new one starts undefined: links must cover it.
  * Form:   information that links refer to, 128x128 colours ARGB1555, or a whole earlier state.
+ *         potok_keep() makes such a form of the last state, at any time without reading it.
  * Link:   a region of the state, a form and a law. The order of the links has a meaning.
  * View:   the finished state shown at another place or size, without a transition. */
 #ifndef POTOK_H
@@ -28,6 +29,7 @@ enum {	/* laws of a triangle */
 	POTOK_LIGHT,		/* the form times the colours of the corners, 255 changes nothing */
 	POTOK_HOLES,		/* the same; where the top bit of the form is 0, the state stays */
 	POTOK_MIX,		/* colours of the corners over the state, l->cover from 0 to 255 */
+	POTOK_RECALL,		/* the whole state is the one of potok_keep(), times the colour of p[0] */
 	POTOK_LAWS
 };
 
@@ -62,6 +64,8 @@ struct potok_executor {
 	void (*close)(void *x);
 	int (*form)(void *x, const unsigned short *pixels);
 	void (*changed)(void *x, int form);
+	int (*keep)(void *x);
+	void (*forget)(void *x, int kept);
 	int (*begin)(void *x);
 	int (*links)(void *x, const struct potok_link *l, int n);
 	int (*commit)(void *x);
@@ -80,6 +84,11 @@ void potok_close(struct potok *p);
  * or before the first link of this transition that uses them. */
 int potok_form(struct potok *p, const unsigned short *pixels);
 void potok_changed(struct potok *p, int form);
+
+/* The last state, for POTOK_RECALL in later transitions; before potok_begin(). -1: no state yet, or
+ * no room. The executor may have little room for such states: forget them early. */
+int potok_keep(struct potok *p);
+void potok_forget(struct potok *p, int kept);
 
 int potok_begin(struct potok *p);
 /* Never NULL. The link is complete when the next one is asked for, or at potok_commit(). */
