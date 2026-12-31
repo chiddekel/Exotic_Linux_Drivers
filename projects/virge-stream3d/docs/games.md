@@ -20,6 +20,22 @@ No frames are inserted: every picture counted here was computed by the game.
 | DOSEMU through SDL, `updatefreq 1` (turning) | 19.2 | 100 % | CPU |
 | DOSEMU through SDL, `updatefreq 0` | the game does not leave its menu | 100 % | CPU |
 
+## Tomb Raider with its polygons drawn by the ViRGE
+
+Measured on 2026-12-31 in the same emulator. `dosemu/vs3d_phd.c` takes the sorted polygon list of
+the game before the CPU fills it; `engine/phd.c` turns it into triangles for `vs3d.ko`. `make dosemu`
+builds it, `make tombraider` starts the game in a window of 86Box.
+
+| First level, turning, about 185 polygons | CPU draws | ViRGE draws |
+|---|---|---|
+| as the game is (it waits, at most 30) | 28 to 29 pictures/s | 29 pictures/s |
+| `VS3D_PHD_FREE=1` (it does not wait) | 32 to 34 pictures/s | **59 pictures/s** (screen: 60 Hz) |
+
+Here the hook counts the pictures itself (`VS3D_PHD_LOG`), so nothing reads the screen meanwhile.
+The normal game is not faster, because it limits itself; the CPU has more time left. A picture
+takes about 12 ms of it. Against the pictures of the CPU (`VS3D_PHD_SHOT`), 0.1 to 3.3 % of the
+pixels differ by more than 48 of 255; the card is about 4 of 255 darker.
+
 ## What limits the rate
 
 - DOSBox emulates the processor on the processor. No driver changes that.
@@ -45,3 +61,7 @@ No frames are inserted: every picture counted here was computed by the game.
 - Games other than Tomb Raider need their own key presses to get into a level.
 - 8 bits per pixel on `/dev/fb0`: DOSEMU stops while it still shows text.
 - `fbset -depth 16` before the start gives wrong colours in the game.
+- With the ViRGE drawing, the inventory has a black background instead of the dimmed scene: the
+  game copies the last picture of the CPU, and the CPU did not draw one.
+- `engine/phd.c` and the two new triangle commands (`CMD_LIT_KEY`, `CMD_MIX`) have no test of their
+  own yet; they were checked by comparing pictures of the game.

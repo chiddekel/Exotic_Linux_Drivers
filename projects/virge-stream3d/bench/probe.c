@@ -26,6 +26,18 @@ static void die(const char *what)
 	exit(1);
 }
 
+/* Drawing time of the last frame of the library. */
+static double last_us(void)
+{
+	struct vs3d_wait w = { 0 };
+
+	w.fence = vs3d_fence(g);
+	w.timeout_ms = 5000;
+	if (ioctl(fd, VS3D_WAIT, &w))
+		die("WAIT");
+	return (w.t_done - w.t_start) / 1e3;
+}
+
 /* Submits one frame and waits for it. */
 static struct vs3d_wait play(const unsigned *dw, unsigned dwords, unsigned flags)
 {
@@ -65,6 +77,58 @@ static unsigned rectangles(struct vs3d_cmdbuf *c, unsigned *dw, int n, double si
 		vs3d_emit(c, v, tex);
 	}
 	return c->n;
+}
+
+/* Repeated register values left out: same 1000 triangles, with and without. */
+static void delta(unsigned *dw, struct vs3d_cmdbuf *c)
+{
+	struct vs3d_stats st;
+	double us[2];
+	int k;
+
+	rectangles(c, dw, 1000, 2, VS3D_TEX_BASE);
+	for (k = 0; k < 2; k++) {
+		ioctl(fd, VS3D_GET_STATS, &st);
+		us[k] = drawing_us(dw, c->n, k ? VS3D_SUBMIT_DELTA : 0);
+	}
+	if (ioctl(fd, VS3D_GET_STATS, &st))
+		die("GET_STATS");
+	printf("register delta: %u of %u dwords left out, %.1f us instead of %.1f us for each of 1000 equal triangles\n",
+	       st.reg_skipped, c->n, us[1] / 1000, us[0] / 1000);
+}
+
+/* What a screen full of pixels costs with margins, and while the Streams Processor reads the
+ * screen: it takes memory bandwidth that the engine then lacks. */
+static void views(void)
+{
+	static const struct { const char *name; int margin, zoom; } mode[] = {
+		{ "normal mode", 0, 0 }, { "CRTC, margins", VS3D_MAX_MARGIN, 0 },
+		{ "Streams Processor, margins", VS3D_MAX_MARGIN, 1 },
+	};
+	int k, i, y;
+
+	for (k = 0; k < 3; k++) {
+		int left = -mode[k].margin, right = VS3D_WIDTH + mode[k].margin;
+		double us;
+
+		if (vs3d_wide(g, mode[k].margin, 0, mode[k].zoom) || vs3d_begin(g))
+			die("WIDE_MODE");
+		for (i = 0; i < 10; i++)
+			for (y = 0; y < 2; y++) {
+				struct vs3d_vertex v[3] = { { left, 0, 0, 0, 80, 80, 80 },
+							    { right, VS3D_HEIGHT, 128, 128, 80, 80, 80 },
+							    { y ? right : left, y ? 0 : VS3D_HEIGHT, y ? 128 : 0,
+							      y ? 0 : 128, 80, 80, 80 } };
+
+				if (vs3d_triangle(g, v, -1))
+					die("triangle");
+			}
+		if (vs3d_end(g) || vs3d_finish(g))
+			die("frame");
+		us = last_us();
+		printf("ten full pictures, %s: %.0f us, %.1f Mpixel/s\n", mode[k].name, us,
+		       10.0 * (right - left) * VS3D_HEIGHT / us);
+	}
 }
 
 int main(void)
@@ -115,6 +179,8 @@ int main(void)
 		       k ? "textured" : "shaded", 100 * area / big, tiny / 1000);
 	}
 
+	delta(dw, &c);
+
 	/* Engine-only time: one triangle alone, from its last register to idle. */
 	{
 		static const char *names[] = { "small", "medium", "large" };
@@ -137,6 +203,7 @@ int main(void)
 			       sizes[k], engine / 100);
 		}
 	}
+	views();
 	vs3d_close(g);
 	return 0;
 }

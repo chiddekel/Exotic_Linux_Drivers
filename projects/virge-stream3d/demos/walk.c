@@ -3,6 +3,8 @@
  *	vs3d-walk [options] level.v3d
  *	  --config NAME   data flow, see vs3d-bench --list (default ALL)
  *	  --pace N        with ALL+clock: a frame every N retraces (default 2, 30 per second)
+ *	  --move crtc|zoom  30 frames per second and less: between two of them the card moves, or
+ *	                  moves and enlarges, the finished picture at each retrace (needs ALL+clock)
  *	  --auto          play without a player, 1/20 s per frame, and check the result
  *	  --frames N      stop after N frames
  *	  --pages N       RAM cache, pages of 32 KiB (default 96)
@@ -117,6 +119,24 @@ static int draw_hud(struct vs3d *g, int crystals)
 	return 0;
 }
 
+/* The same on lines that do not move with the picture. Drawn only when the number changes. */
+#define HUD_LINES 16
+static int draw_bar(struct vs3d *g, int crystals)
+{
+	static unsigned short px[HUD_LINES][VS3D_WIDTH];
+	int i, x, y;
+
+	for (y = 0; y < HUD_LINES; y++)
+		for (x = 0; x < VS3D_WIDTH; x++)
+			px[y][x] = 2 << 10 | 2 << 5 | 4;
+	for (i = 0; i < crystals && i < 38; i++)
+		for (y = 3; y <= 13; y++)
+			for (x = -3; x <= 3; x++)
+				if (5 * abs(x) + 3 * abs(y - 8) <= 15)
+					px[y][8 + 8 * i + x] = x + y < 8 ? 24 << 10 | 31 << 5 | 30 : 8 << 10 | 20 << 5 | 19;
+	return vs3d_hud(g, px[0]);
+}
+
 static int save_picture(struct vs3d *g, const char *path)
 {
 	static unsigned short px[VS3D_WIDTH * VS3D_HEIGHT];
@@ -149,7 +169,7 @@ static int by_value(const void *a, const void *b)
 int main(int argc, char **argv)
 {
 	static float ms[MAX_FRAMES];
-	const char *config = "ALL", *level = NULL, *trace = NULL, *shot = NULL;
+	const char *config = NULL, *move = NULL, *level = NULL, *trace = NULL, *shot = NULL;
 	struct vs3d_world_config cfg = { 0 };
 	struct vs3d_world_stats st;
 	struct vs3d_counters c;
@@ -157,7 +177,7 @@ int main(int argc, char **argv)
 	struct vs3d *g;
 	struct game game;
 	struct sigaction sa = { .sa_handler = on_signal };
-	int pace = 2, autoplay = 0, frames = MAX_FRAMES, i, bad = 0, n = 0, total;
+	int pace = 2, autoplay = 0, bar = -1, frames = MAX_FRAMES, i, bad = 0, n = 0, total;
 	unsigned loads = 0, errors = 0, late = 0, plain = 0, slots = 0, pages = 0, uploads = 0, hits = 0, shown = 0, missed = 0;
 	double t, last, start, pixels = 0, triangles = 0, wait_ms = 0;
 	double tick_ms = 0, upload_ms = 0, submit_ms = 0, block_ms = 0;
@@ -176,6 +196,8 @@ int main(int argc, char **argv)
 		} else {
 			if (!strcmp(argv[i], "--config"))
 				config = value;
+			else if (!strcmp(argv[i], "--move"))
+				move = value;
 			else if (!strcmp(argv[i], "--pace"))
 				pace = atoi(value);
 			else if (!strcmp(argv[i], "--frames"))
@@ -195,9 +217,12 @@ int main(int argc, char **argv)
 			i++;
 		}
 	}
-	if (!level || !vs3d_config_find(config) || frames < 1 || frames > MAX_FRAMES || cfg.disk_ms < 0 ||
+	if (!config)
+		config = move ? "ALL+clock" : "ALL";
+	if (!level || !vs3d_config_find(config) || (move && !vs3d_config_find(config)->clock) ||
+	    (move && strcmp(move, "crtc") && strcmp(move, "zoom")) || frames < 1 || frames > MAX_FRAMES || cfg.disk_ms < 0 ||
 	    pace < 1 || pace > VS3D_MAX_PACE) {
-		fprintf(stderr, "usage: vs3d-walk [--config NAME] [--pace N] [--auto] [--frames N] [--pages N] "
+		fprintf(stderr, "usage: vs3d-walk [--config NAME] [--pace N] [--move crtc|zoom] [--auto] [--frames N] [--pages N] "
 			"[--disk-ms N] [--trace FILE] [--shot FILE] level.v3d\n");
 		return 2;
 	}
@@ -209,6 +234,14 @@ int main(int argc, char **argv)
 	if (!g) {
 		kbd_close();
 		return 1;
+	}
+	if (move) {
+		cfg.margin = VS3D_MAX_MARGIN;
+		if (vs3d_wide(g, cfg.margin, HUD_LINES, !strcmp(move, "zoom"))) {
+			vs3d_close(g);
+			kbd_close();
+			return 1;
+		}
 	}
 	w = vs3d_world_open(g, level, &cfg);
 	if (w && trace && !(csv = fopen(trace, "w")))
@@ -225,8 +258,11 @@ int main(int argc, char **argv)
 	vs3d_counters(g, &c);
 	start = last = now();
 	while (!bad && !quit && n < frames && game.crystals) {
+		struct vs3d_camera before = game.cam;
+		double dt = autoplay ? pace / 60. : n ? ms[n - 1] / 1000 : 0;
+
 		if (autoplay) {
-			game_auto(&game, 0.05);
+			game_auto(&game, move ? dt : 0.05);
 		} else {
 			if (down(KEY_ESC))
 				break;
@@ -238,8 +274,15 @@ int main(int argc, char **argv)
 		t = now();
 		bad = vs3d_stream_tick(w, &game.cam);
 		tick_ms += 1000 * (now() - t);
+		if (move && !bad) {
+			double pan, zoom;
+
+			game_motion(w, &before, &game.cam, dt * 60, &pan, &zoom);
+			bad = vs3d_motion(g, 0, pan, 0, zoom) || (bar != game.crystals && draw_bar(g, game.crystals));
+			bar = game.crystals;
+		}
 		bad = bad || vs3d_begin(g) ||
-		      vs3d_draw_visible(w, game.left, game.crystals) || draw_hud(g, game.crystals) ||
+		      vs3d_draw_visible(w, game.left, game.crystals) || (!move && draw_hud(g, game.crystals)) ||
 		      vs3d_end(g);
 		t = now();
 		ms[n] = 1000 * (t - last);

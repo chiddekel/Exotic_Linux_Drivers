@@ -17,4 +17,8 @@ void game_start(struct game *s, const struct vs3d_world *w);
 void game_step(struct game *s, double dt, double walk, double strafe, double turn);
 /* The same without a player: the shortest way to the nearest crystal. */
 void game_auto(struct game *s, double dt);
+/* How the picture of `to` moves with every retrace if the camera goes on as it did from `from`
+ * to `to` during `retraces` of them. For vs3d_motion(). */
+void game_motion(const struct vs3d_world *w, const struct vs3d_camera *from, const struct vs3d_camera *to,
+		 double retraces, double *pan_step, double *zoom_step);
 #endif

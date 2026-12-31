@@ -38,6 +38,8 @@ const char *vs3d_config_problem(const struct vs3d_config *c);
 
 #define VS3D_MAX_TEXTURES 512
 #define VS3D_FRAME_TEXTURES 24	/* so that two frames always fit into 48 slots */
+/* More are possible, up to VS3D_TEX_SLOTS. If they do not fit beside those of the frame before, the
+ * library waits for that frame. */
 
 struct vs3d_counters {
 	unsigned frames, triangles;
@@ -60,6 +62,7 @@ void vs3d_close(struct vs3d *g);
 int vs3d_fd(struct vs3d *g);
 int vs3d_uv_shift(struct vs3d *g);
 unsigned vs3d_fence(struct vs3d *g);	/* of the last frame */
+void vs3d_frame_limit(struct vs3d *g, int textures);	/* of one frame, 24 at first */
 int vs3d_configure(struct vs3d *g, const struct vs3d_config *c);	/* also empties the cache */
 /* After EIO: waiting frames are lost, textures are uploaded again when needed. */
 int vs3d_reset(struct vs3d *g);
@@ -67,11 +70,26 @@ void vs3d_vsync(struct vs3d *g, int on);
 /* With `clock`: a new frame every `retraces` retraces, 1 to 8. 2 is 30 per second. */
 void vs3d_pace(struct vs3d *g, int retraces);
 
+/* Frames of `margin` more columns on both sides, so that vs3d_motion() can move them. The lowest
+ * `hud` lines of the screen show vs3d_hud() instead. zoom: the picture can also be enlarged.
+ * All 0: the normal mode. Coordinates stay those of the screen. Empties the cache. */
+int vs3d_wide(struct vs3d *g, int margin, int hud, int zoom);
+/* Needs a configuration with `clock`. Pixels to the right, and columns less, that the screen
+ * shows of the next frame: at its first retrace, and the change with every retrace after it. */
+int vs3d_motion(struct vs3d *g, double pan, double pan_step, double zoom, double zoom_step);
+int vs3d_hud(struct vs3d *g, const unsigned short *pixels);	/* 320 x hud, ZRGB1555 */
+/* Without DMA: do not repeat values that the registers of the card already have. */
+void vs3d_delta(struct vs3d *g, int on);
+
 int vs3d_texture(struct vs3d *g, const unsigned short *pixels);
 int vs3d_begin(struct vs3d *g);
 int vs3d_triangle(struct vs3d *g, const struct vs3d_vertex v[3], int tex);
 /* The texture times r, g, b of the vertices (255: unchanged). */
 int vs3d_triangle_lit(struct vs3d *g, const struct vs3d_vertex v[3], int tex);
+/* The same without the texels whose alpha is 0. */
+int vs3d_triangle_key(struct vs3d *g, const struct vs3d_vertex v[3], int tex);
+/* No texture; alpha 0 to 255: how much of the picture the colour covers. */
+int vs3d_triangle_mix(struct vs3d *g, const struct vs3d_vertex v[3], double alpha);
 int vs3d_end(struct vs3d *g);
 /* After changing the pixels of a texture; not between vs3d_begin() and vs3d_end(). */
 void vs3d_texture_changed(struct vs3d *g, int tex);

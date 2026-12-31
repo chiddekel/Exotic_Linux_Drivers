@@ -28,6 +28,9 @@ One ioctl runs at a time, except WAIT. SUBMIT releases the lock while it waits f
 | WAIT | up to the time limit | ETIMEDOUT, EIO, EINVAL (fence was never given out) |
 | UPLOAD | no | EBUSY, EINVAL (slot), EFAULT |
 | READBACK | up to 5 s | ESTALE: a later frame was drawn over it; EBUSY: whole memory asked for while a frame is queued |
+| WIDE_MODE | like SET_MODE | ENOMEM; EINVAL: margin above 32 or not a multiple of 4, or more than 80 fixed lines |
+| MOTION | no | ENXIO: not in graphics mode; EINVAL: a value above 320 pixels, or no buffer and no waiting frame has this fence. A picture stops at the end of its margin without an error |
+| HUD | no | ENXIO: no fixed lines in this mode |
 | TEST_STALL | no | EPERM without `test_stall=1` |
 
 | Error | Meaning | Next step |
@@ -51,6 +54,10 @@ One ioctl runs at a time, except WAIT. SUBMIT releases the lock while it waits f
 | 6 lines | no lines, or the triangle leaves the buffer at the top |
 
 `err_dword` counts from the start of the client's buffer.
+
+| Kernel log | Meaning |
+|---|---|
+| `the card gives no valid status` | MM8504 reads as FFFFFFFF or more than 16 free slots: the card is gone from the bus, or its memory window is off. The engine is reset |
 
 ## The screen stays in graphics mode
 

@@ -24,6 +24,27 @@
 #define CDMA_READ 0x8598
 #define CDMA_ENABLE 0x859c
 
+/* Streams Processor (sec. 10 and 21) */
+#define PRI_CTRL 0x8180
+#define  STREAM_RGB555 (3u << 24)
+#define KEY_CTRL 0x8184
+#define SEC_CTRL 0x8190		/* format, first value of the horizontal DDA */
+#define SEC_SCALE 0x8198	/* K1, K2 */
+#define BLEND_CTRL 0x81a0	/* 0: secondary stream on top */
+#define PRI_FB0 0x81c0
+#define PRI_STRIDE 0x81c8
+#define STREAM_BUFFER 0x81cc
+#define SEC_FB0 0x81d0
+#define SEC_STRIDE 0x81d8
+#define OPAQUE_CTRL 0x81dc
+#define SEC_K1_VERT 0x81e0
+#define SEC_K2_VERT 0x81e4
+#define SEC_DDA_VERT 0x81e8
+#define PRI_START 0x81f0	/* x + 1, y + 1 */
+#define PRI_SIZE 0x81f4		/* width - 1, lines */
+#define SEC_START 0x81f8
+#define SEC_SIZE 0x81fc
+
 #define ENGINE_FIRST 0xa000	/* 2D and 3D engine: patterns, blits, lines, triangles */
 #define ENGINE_LAST 0xb57c
 #define BLT_CMD_SET 0xa500
@@ -66,6 +87,10 @@
 #define CMD_TEX (CMD_COMMON | 2u << 27 | 2u << 15 | 4u << 12 | 7u << 8 | 2u << 5)
 /* the same, multiplied by the Gouraud colour */
 #define CMD_LIT (CMD_COMMON | 1u << 27 | 1u << 15 | 4u << 12 | 7u << 8 | 2u << 5)
+/* the same; texels with alpha 0 are not drawn */
+#define CMD_LIT_KEY (CMD_LIT | 2u << 18)
+/* Gouraud colour, mixed with the picture by the alpha of the vertices */
+#define CMD_MIX (CMD_FLAT | 3u << 18)
 #define CMD_NOP (15u << 27 | 1u << 31)
 
 #define PKT(reg, n) (((unsigned)(reg) >> 2) << 16 | (unsigned)(n))

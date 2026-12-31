@@ -107,3 +107,20 @@ void game_auto(struct game *s, double dt)
 	turn /= TURN * dt;
 	game_step(s, dt, k ? fmin(1, hypot(tx, tz) / (SPEED * dt)) : 0, 0, fmax(-1, fmin(1, turn)));
 }
+
+void game_motion(const struct vs3d_world *w, const struct vs3d_camera *from, const struct vs3d_camera *to,
+		 double retraces, double *pan_step, double *zoom_step)
+{
+	double s = sin(to->yaw), c = cos(to->yaw), dx = to->x - from->x, dz = to->z - from->z;
+	double turn = remainder(to->yaw - from->yaw, 2 * M_PI), ahead = dx * s + dz * c, side = dx * c - dz * s;
+	double depth = 1;
+
+	*pan_step = *zoom_step = 0;
+	if (retraces <= 0)
+		return;
+	if (ahead || side)
+		depth = fmax(0.3, vs3d_world_depth(w, to));
+	*pan_step = VS3D_FOCAL * (turn + side / depth) / retraces;
+	/* The scanout cannot make a picture smaller, so walking backwards shows it unchanged. */
+	*zoom_step = fmax(0, VS3D_WIDTH * ahead / depth / retraces);
+}

@@ -6,7 +6,7 @@
 #include <linux/types.h>
 #include <linux/ioctl.h>
 
-#define VS3D_VERSION 2
+#define VS3D_VERSION 4
 
 #define VS3D_WIDTH 320
 #define VS3D_HEIGHT 240
@@ -53,6 +53,9 @@ enum {
  * screen. Without this flag buffers are switched at once and frames never wait. */
 #define VS3D_SUBMIT_CLOCK 32
 #define VS3D_MAX_PACE 8
+/* Paced only: registers that already hold the wanted value are not written again. The card must
+ * keep its triangle registers after a triangle; see docs/real-hardware.md. */
+#define VS3D_SUBMIT_DELTA 64
 
 struct vs3d_submit {
 	__u64 cmds;		/* user pointer to packets in ring format */
@@ -116,6 +119,36 @@ struct vs3d_stats {
 	__u32 late_copies;	/* DMA frames copied while the card had nothing to draw */
 	__u32 resets;
 	__u32 vblanks_lost;	/* expected and not seen for 50 ms */
+	__u32 reg_skipped;	/* VS3D_SUBMIT_DELTA: writes that were not needed */
+	__u32 views;		/* retraces for which the picture was moved, see VS3D_MOTION */
+};
+
+/* Wide mode: buffers with a margin on both sides of the 320x240 screen, so that the scanout can
+ * move, and with `zoom` enlarge, a finished picture while the next one is drawn. The commands of
+ * SUBMIT use buffer coordinates: pixel 0 is the left end of the left margin. READBACK gives the
+ * screen without the margins. */
+#define VS3D_MAX_MARGIN 32
+#define VS3D_MAX_ZOOM 80	/* columns; 320 of 240 is an enlargement of 1.33 */
+#define VS3D_MAX_HUD 80		/* fits into the 64 KiB in front of the first buffer */
+struct vs3d_wide {
+	__u32 margin;		/* pixels, a multiple of 4 */
+	__u32 hud;		/* lines at the bottom that stay in place; drawn only by VS3D_HUD */
+	__u32 zoom;		/* 1: show the picture through the Streams Processor, which can enlarge */
+	__u32 pad;
+};
+
+/* How a frame moves on the screen, in 1/256 of a pixel. At its retrace number n = 0, 1, ... the
+ * picture is shown from pan + n * pan_step pixels further right, and zoom + n * zoom_step fewer
+ * columns fill the screen. Stops after VS3D_MAX_PACE retraces and at the end of the margin. */
+struct vs3d_motion {
+	__u32 fence;		/* 0: the next SUBMIT; otherwise a frame in a buffer, n starts again */
+	__s32 pan, pan_step;
+	__s32 zoom, zoom_step;
+	__u32 pad;
+};
+
+struct vs3d_hud {
+	__u64 data;		/* VS3D_PITCH * hud bytes */
 };
 
 /* Guest mode, for an emulated computer whose ViRGE is this card (DOSBox). mmap() gives the
@@ -146,6 +179,9 @@ struct vs3d_palette {
 #define VS3D_GUEST_MODE _IOW('3', 10, struct vs3d_guest)
 #define VS3D_GUEST_FLIP _IOW('3', 11, __u32)	/* new start, when all submitted frames are complete */
 #define VS3D_GUEST_PALETTE _IOW('3', 12, struct vs3d_palette)
+#define VS3D_WIDE_MODE _IOW('3', 13, struct vs3d_wide)	/* like SET_MODE */
+#define VS3D_MOTION _IOW('3', 14, struct vs3d_motion)
+#define VS3D_HUD _IOW('3', 15, struct vs3d_hud)
 /* Slow-device emulator only: hang the engine after n triangles. EPERM without test_stall=1. */
 #define VS3D_TEST_STALL _IOW('3', 9, __u32)
 

@@ -42,7 +42,8 @@ int vs3d_validate(const __u32 *cmd, __u32 n, struct vs3d_check *c)
 				tex_ok = 1;
 				break;
 			case CMD_SET:
-				if (v != CMD_FLAT && v != CMD_TEX && v != CMD_LIT)
+				if (v != CMD_FLAT && v != CMD_TEX && v != CMD_LIT &&
+				    v != CMD_LIT_KEY && v != CMD_MIX)
 					return fail(c, VS3D_E_VALUE, i, reg, v, CMD_FLAT, CMD_TEX);
 				set = v;
 				break;
@@ -74,12 +75,12 @@ int vs3d_validate(const __u32 *cmd, __u32 n, struct vs3d_check *c)
 
 				if (v & 0x7800f800)
 					return fail(c, VS3D_E_VALUE, i, reg, v, 0, 0x87ff07ff);
-				if (!set || !tys_ok || (set != CMD_FLAT && !tex_ok))
+				if (!set || !tys_ok || ((set >> 27 & 15) && !tex_ok))
 					return fail(c, VS3D_E_STATE, i, reg, v, 0, 0);
 				/* Drawn upwards from TYS. */
 				if (!lines || lines > tys + 1)
 					return fail(c, VS3D_E_LINES, i, reg, lines, 1, tys + 1);
-				if (set != CMD_FLAT)
+				if (set >> 27 & 15)
 					c->textures |= 1ull << tex;
 				c->triangles++;
 				break;
@@ -200,4 +201,70 @@ __u32 vs3d_ring_fill(struct vs3d_ring *r, __u32 rd, const __u32 *cmd, __u32 pos,
 		pos += len + 1;
 	}
 	return pos;
+}
+
+int vs3d_wide_check(const struct vs3d_wide *w)
+{
+	return w->margin > VS3D_MAX_MARGIN || (w->margin & 3) || w->hud > VS3D_MAX_HUD ||
+	       w->zoom > 1 || w->pad ? -1 : 0;
+}
+
+static __s32 limit(__s32 v, __s32 lo, __s32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void vs3d_scan(const struct vs3d_wide *w, __s32 pan, __s32 zoom, struct vs3d_scan *s)
+{
+	__s32 margin = w->margin * 256, w0, h0, left, top, column, lines = 2 * (VS3D_HEIGHT - w->hud);
+
+	s->x = 0;
+	s->width = VS3D_WIDTH;
+	s->lines = lines;
+	if (!w->zoom) {		/* the CRTC counts in units of 4 bytes, 2 pixels */
+		pan = limit(pan, -margin, margin);
+		s->start = (margin + pan + 256) >> 9 << 2;
+		s->acc_x = s->k1_x = s->k2_x = s->acc_y = s->k1_y = s->k2_y = 0;
+		return;
+	}
+	/* w0 of the buffer's columns fill the screen, h0 / 512 of its lines each screen line. */
+	zoom = limit(zoom, 0, VS3D_MAX_ZOOM * 256);
+	w0 = VS3D_WIDTH - ((zoom + 128) >> 8);
+	left = margin + (VS3D_WIDTH - w0) * 128 + pan;
+	left = limit(left, 0, 2 * margin + (VS3D_WIDTH - w0) * 256);
+	/* The address must be a multiple of 8 bytes, 4 pixels. What is missing on the left shows
+	 * the primary stream: the same picture, not moved. */
+	column = (left + 3 * 256 + 255) >> 10 << 2;
+	s->x = (column * 256 - left + 128) >> 8;
+	if (s->x > 3) {		/* between two pixels: 4 is the next address */
+		s->x -= 4;
+		column -= 4;
+	}
+	left -= column * 256 - (__s32)s->x * 256;	/* the rest, -128 to 128 */
+	s->width -= s->x;
+
+	/* Source pixel of screen pixel n: floor((n + 0.5) * k1 / (k1 - k2) + rest). */
+	s->k1_x = w0;
+	s->k2_x = w0 - VS3D_WIDTH;
+	s->acc_x = 3 * w0 - 2 * VS3D_WIDTH + (w0 == VS3D_WIDTH ? 0 : 2 * VS3D_WIDTH * left / 256);
+	if (s->acc_x < 2 * w0 - 2 * VS3D_WIDTH)
+		s->acc_x = 2 * w0 - 2 * VS3D_WIDTH;
+
+	/* The middle line, where the horizon is, stays in place. */
+	h0 = w0 * 3 / 4;
+	top = (VS3D_HEIGHT - h0) * 128;		/* 1/256 lines */
+	s->start = (top >> 8) * (VS3D_PITCH + 4 * w->margin) + 2 * column;
+	s->k1_y = h0;
+	s->k2_y = h0 - 2 * VS3D_HEIGHT;
+	s->acc_y = h0 - 4 * VS3D_HEIGHT + 4 * VS3D_HEIGHT * (top & 255) / 256;
+}
+
+int vs3d_shadow_write(struct vs3d_shadow *s, __u32 reg, __u32 value)
+{
+	__u32 i = (reg - TEX_BASE) / 4;
+
+	if (reg < TEX_BASE || reg > TYS)
+		return 1;
+	if ((s->known >> i & 1) && s->last[i] == value)
+		return 0;
+	s->known |= 1ull << i;
+	s->last[i] = value;
+	return 1;
 }

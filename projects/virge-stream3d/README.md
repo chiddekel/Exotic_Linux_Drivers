@@ -45,15 +45,17 @@ with its own switch:
 make check      # host only: C compiler and Python 3, a few seconds
 make triangle   # builds the module, starts the emulator, draws two triangles
 make walktest   # the playable level, without a player
+make widetest   # pictures that the card moves between two frames
+make potoktest  # a .PTK scene, compared with the host
 make autotest   # all driver tests, normal and slow emulated card
 make soak       # 32,000 frames; takes hours
 ```
 
-The last four need podman and the `emulator` directory, by default `../../../emulator`; set
+All but the first need podman and the `emulator` directory, by default `../../../emulator`; set
 `VIRGE_EMULATOR_DIR` for another place. `make check` ends with:
 
 ```text
-VS3D-RESULT pass=737 fail=0
+VS3D-RESULT pass=5159 fail=0
 ...
 VS3D-RESULT pass=1775 fail=0
 report.py: 14 of 14 checks passed
@@ -91,6 +93,7 @@ model PCI transfer cost or fill rate.
 | `tools/compile.c` | offline world compiler | MIT |
 | `demos/`, `bench/`, `tests/`, `tools/` | examples, game, measurement, host and guest tests, report | MIT |
 | `dosbox/` | patch and ViRGE device for DOSBox 0.74 | GPL-2.0-or-later |
+| `research/148/` | experiments behind the moved pictures; `PAPER.md` is the summary (Polish) | MIT |
 | `docs/registers.md` | registers, sources, differences between data book and emulator | |
 | `docs/errors.md` | messages, ioctl errors, next steps | |
 | `docs/real-hardware.md` | checklist for the first run on a card | |
@@ -236,6 +239,45 @@ surface, no hole) and opens 1,500 damaged world files.
 Limits: one floor of equal height; walls follow the grid; textures are 128x128 only; textures bend
 on large near polygons, because the card is used without perspective correction. Not done from the
 original design: depth buffer, 400x300, RGB565 and smaller textures, fixed-point math.
+
+## The card moves the picture between two frames
+
+A Pentium that draws 20 to 30 pictures per second still has a monitor that shows 60. In the wide
+mode the card shows a finished picture again, moved and enlarged as the camera went on. The CPU
+sends one line of numbers per frame; the driver does the rest at each retrace.
+
+```sh
+./vs3d-walk --move crtc --pace 3 level01.v3d    # moves the picture; exact for small turns
+./vs3d-walk --move zoom --pace 3 level01.v3d    # also enlarges it, for walking forward
+```
+
+```c
+vs3d_wide(g, 32, 16, 1);            /* margins, fixed lines, enlargement */
+vs3d_hud(g, bar);                   /* the fixed lines, only when they change */
+vs3d_motion(g, 0, pan, 0, zoom);    /* before each vs3d_begin(): change per retrace */
+```
+
+Pixels that are the same as in a newly drawn picture (`build/view`, whole level, host model):
+
+| Drawn | Not moved | Moved | Moved and enlarged |
+|---|---:|---:|---:|
+| every 2nd retrace | 38.7% | 50.9% | 69.8% |
+| every 3rd | 24.6% | 35.1% | 61.2% |
+| every 4th | 17.9% | 27.1% | 53.8% |
+
+The margins cost about 20% more drawn pixels. Objects that move by themselves stand still between
+two frames, and near things move less than they should. Off by default.
+
+## Scenes described by their changes: .PTK
+
+`vs3d-potok` draws the scene stream of Potok 0.6 with the triangle engine: points, faces, camera
+and colours, of which each frame sends only what is new (20 bytes for a camera step). The library
+part is `engine/ptk.h`. It sorts with a tree of planes instead of a depth buffer, so faces may cut
+each other. All 512 faces fit into a frame, but not many large faces that all cut each other.
+
+```sh
+./vs3d-potok scene.ptk          # or from a program: ./game | ./vs3d-potok
+```
 
 ## Roadmap
 

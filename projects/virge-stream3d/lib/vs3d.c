@@ -28,6 +28,8 @@ struct vs3d {
 	int guard;		/* socket to the console guard, -1: none */
 	pid_t guard_pid;
 	struct vs3d_config cfg;
+	struct vs3d_wide wide;
+	int delta;
 	struct vs3d_cmdbuf cmd;
 	unsigned *dw;
 	const unsigned short *tex[VS3D_MAX_TEXTURES];
@@ -37,7 +39,7 @@ struct vs3d {
 	unsigned long clock;
 	int pending[VS3D_TEX_SLOTS], pendings;	/* slots to upload for this frame */
 	int in_frame[VS3D_MAX_TEXTURES];	/* frame number of last use */
-	int frame, frame_textures;
+	int frame, frame_textures, frame_limit;
 	unsigned fence, done;			/* last submitted, last known complete */
 	int held;				/* the last frame waits for textures and RELEASE */
 	double t_begin[4], t_last_done;
@@ -242,6 +244,7 @@ struct vs3d *vs3d_open(const struct vs3d_config *c)
 		goto err_guard;
 	}
 	g->pace = 1;
+	g->frame_limit = VS3D_FRAME_TEXTURES;
 	cache_clear(g);
 	if (vs3d_configure(g, c))
 		goto err_guard;
@@ -273,6 +276,11 @@ void vs3d_close(struct vs3d *g)
 int vs3d_fd(struct vs3d *g) { return g->fd; }
 int vs3d_uv_shift(struct vs3d *g) { return g->cmd.uv_shift; }
 unsigned vs3d_fence(struct vs3d *g) { return g->fence; }
+void vs3d_frame_limit(struct vs3d *g, int textures)
+{
+	g->frame_limit = textures < 1 ? 1 : textures > VS3D_TEX_SLOTS ? VS3D_TEX_SLOTS : textures;
+}
+
 void vs3d_vsync(struct vs3d *g, int on) { g->vsync = on; }
 
 void vs3d_pace(struct vs3d *g, int retraces)
@@ -300,7 +308,9 @@ int vs3d_configure(struct vs3d *g, const struct vs3d_config *c)
 
 int vs3d_reset(struct vs3d *g)
 {
-	if (ioctl(g->fd, VS3D_SET_MODE))
+	const struct vs3d_wide *w = &g->wide;
+
+	if (w->margin || w->hud || w->zoom ? ioctl(g->fd, VS3D_WIDE_MODE, w) : ioctl(g->fd, VS3D_SET_MODE))
 		return fail("SET_MODE");
 	g->done = g->shown_fence = g->fence;
 	g->shown_vblank = 0;
@@ -309,6 +319,41 @@ int vs3d_reset(struct vs3d *g)
 	cache_clear(g);
 	return 0;
 }
+
+int vs3d_wide(struct vs3d *g, int margin, int hud, int zoom)
+{
+	struct vs3d_wide old = g->wide;
+
+	if (vs3d_finish(g))
+		return -1;
+	g->wide.margin = margin;
+	g->wide.hud = hud;
+	g->wide.zoom = zoom;
+	if (!vs3d_reset(g))
+		return 0;
+	g->wide = old;
+	return -1;
+}
+
+int vs3d_motion(struct vs3d *g, double pan, double pan_step, double zoom, double zoom_step)
+{
+	struct vs3d_motion m = { 0 };
+
+	m.pan = vs3d_floor(256 * pan + 0.5);
+	m.pan_step = vs3d_floor(256 * pan_step + 0.5);
+	m.zoom = vs3d_floor(256 * zoom + 0.5);
+	m.zoom_step = vs3d_floor(256 * zoom_step + 0.5);
+	return call(g, VS3D_MOTION, &m) ? fail("MOTION") : 0;
+}
+
+int vs3d_hud(struct vs3d *g, const unsigned short *pixels)
+{
+	struct vs3d_hud h = { (unsigned long)pixels };
+
+	return call(g, VS3D_HUD, &h) ? fail("HUD") : 0;
+}
+
+void vs3d_delta(struct vs3d *g, int on) { g->delta = on; }
 
 int vs3d_texture(struct vs3d *g, const unsigned short *pixels)
 {
@@ -460,6 +505,9 @@ int vs3d_begin(struct vs3d *g)
 			g->slot[i].tex = -1;
 		}
 	vs3d_cmdbuf_init(&g->cmd, g->dw, VS3D_MAX_CMD_BYTES / 4, g->cmd.uv_shift);
+	g->cmd.width += 2 * g->wide.margin;
+	g->cmd.height -= g->wide.hud;
+	g->cmd.left = g->wide.margin;
 	g->frame++;
 	g->frame_textures = g->pendings = 0;
 	g->t_begin[(g->fence + 1) & 3] = now_ns();
@@ -472,8 +520,8 @@ static int resident(struct vs3d *g, int tex)
 
 	if (g->in_frame[tex] == g->frame)
 		return s;
-	if (++g->frame_textures > VS3D_FRAME_TEXTURES) {
-		fprintf(stderr, "vs3d: more than %d textures in one frame\n", VS3D_FRAME_TEXTURES);
+	if (++g->frame_textures > g->frame_limit) {
+		fprintf(stderr, "vs3d: more than %d textures in one frame\n", g->frame_limit);
 		errno = ENOSPC;
 		return -1;
 	}
@@ -481,6 +529,8 @@ static int resident(struct vs3d *g, int tex)
 		g->n.cache_hits++;
 	} else {
 		s = free_slot(g);
+		if (s < 0 && !wait_for(g, g->fence))
+			s = free_slot(g);
 		if (s < 0) {
 			errno = ENOSPC;
 			return fail("no free texture slot");
@@ -516,6 +566,26 @@ int vs3d_triangle_lit(struct vs3d *g, const struct vs3d_vertex v[3], int tex)
 	return ret;
 }
 
+int vs3d_triangle_key(struct vs3d *g, const struct vs3d_vertex v[3], int tex)
+{
+	int ret;
+
+	g->cmd.key = 1;
+	ret = vs3d_triangle_lit(g, v, tex);
+	g->cmd.key = 0;
+	return ret;
+}
+
+int vs3d_triangle_mix(struct vs3d *g, const struct vs3d_vertex v[3], double alpha)
+{
+	int ret;
+
+	g->cmd.alpha = alpha;
+	ret = vs3d_triangle(g, v, -1);
+	g->cmd.alpha = 255;
+	return ret;
+}
+
 int vs3d_triangle(struct vs3d *g, const struct vs3d_vertex v[3], int tex)
 {
 	int s = 0;
@@ -545,7 +615,8 @@ static int submit(struct vs3d *g, int hold)
 	s.bytes = g->cmd.n * 4;
 	s.flags = (g->cfg.dma ? VS3D_SUBMIT_DMA : 0) | (hold ? VS3D_SUBMIT_HOLD : 0) |
 		  (g->cfg.irq ? VS3D_SUBMIT_IRQ : 0) | (g->vsync ? VS3D_SUBMIT_VSYNC : 0) |
-		  (g->cfg.sync ? VS3D_SUBMIT_SYNC : 0) | (g->cfg.clock ? VS3D_SUBMIT_CLOCK : 0);
+		  (g->cfg.sync ? VS3D_SUBMIT_SYNC : 0) | (g->cfg.clock ? VS3D_SUBMIT_CLOCK : 0) |
+		  (g->delta && !g->cfg.dma ? VS3D_SUBMIT_DELTA : 0);
 	s.pace = g->pace;
 	s.timeout_ms = TIMEOUT_MS;
 	if (call(g, VS3D_SUBMIT, &s)) {

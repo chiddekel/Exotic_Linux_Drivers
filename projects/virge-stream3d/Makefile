@@ -7,16 +7,18 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-potok build/gameprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
-.PHONY: FORCE check guest dosbox in-guest-env emulator-dir triangle fbtest streamtest walktest autotest soak clean
+.PHONY: FORCE check guest dosbox dosemu tombraider in-guest-env emulator-dir triangle fbtest streamtest widetest potoktest walktest autotest soak clean
 
-check: build/host build/world build/level01.v3d
+check: build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
 	./build/world build/level01.v3d
+	./build/view build/level01.v3d 2 1200
+	./build/ptk build/scene.ptk
 	python3 tools/report.py --self-test
 
 build/host: tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c $(HDR)
@@ -27,6 +29,18 @@ ENGINE = engine/engine.c demos/game.c
 build/world: tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
+
+build/view: tests/view.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/view.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
+
+build/ptk: tests/ptk.c tests/model.c engine/ptk.c lib/setup.c driver/vs3d_core.c $(HDR)
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tests/ptk.c tests/model.c engine/ptk.c lib/setup.c driver/vs3d_core.c -lm
+
+build/scancheck: tests/scancheck.c tests/model.c driver/vs3d_core.c $(HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(WARN) -o $@ tests/scancheck.c tests/model.c driver/vs3d_core.c -lm
 
 # The offline world compiler runs here, not on the old machine.
 build/vs3d-compile: tools/compile.c engine/format.h
@@ -55,6 +69,16 @@ dosbox:
 	@podman image exists virge-dosbox-build || podman build -q --platform linux/386 -t virge-dosbox-build dosbox
 	podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p virge-dosbox-build sh /p/dosbox/build.sh
 
+# The SDL output of DOSEMU 1.4 for vs3d.ko: 256 colour pictures, and polygons of Tomb Raider.
+DOSEMU_URL = http://archive.debian.org/debian/pool/contrib/d/dosemu
+dosemu:
+	@mkdir -p dosemu/build
+	@for f in dosemu_1.4.0+svn.2080.orig.tar.bz2 dosemu_1.4.0+svn.2080-1.debian.tar.gz; do \
+	  [ -f dosemu/build/$$f ] || curl -fsSL -o dosemu/build/$$f $(DOSEMU_URL)/$$f || exit 1; done
+	@podman image exists virge-dosbox-build || podman build -q --platform linux/386 -t virge-dosbox-build dosbox
+	@podman image exists virge-dosemu-build || podman build -q --platform linux/386 -t virge-dosemu-build dosemu
+	podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p virge-dosemu-build sh /p/dosemu/build.sh
+
 build/vs3d-triangle: demos/triangle.c $(LIB) $(HDR)
 	$(GCC) -o $@ demos/triangle.c $(LIB) -lm -lrt
 build/vs3d-corridor: demos/corridor.c demos/scene.c $(LIB) $(HDR)
@@ -74,6 +98,10 @@ build/vs3d-fbtest: tests/fb.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/fb.c $(LIB) -lm -lrt
 build/vs3d-streamtest: tests/stream.c demos/scene.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/stream.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-potok: demos/potok.c engine/ptk.c $(LIB) $(HDR)
+	$(GCC) -o $@ demos/potok.c engine/ptk.c $(LIB) -lm -lrt
+build/vs3d-widetest: tests/wide.c demos/scene.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/wide.c demos/scene.c $(LIB) -lm -lrt
 build/gameprobe: bench/gameprobe.c
 	$(GCC) -o $@ bench/gameprobe.c -lrt
 build/vs3d-restore: tools/restore.c $(HDR)
@@ -87,6 +115,20 @@ triangle: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-triangle 0 triangle.ppm"
 fbtest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest"
+potoktest: guest emulator-dir build/ptk
+	./build/ptk build/scene.ptk
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-potok --shot potok.ppm scene.ptk"
+	./build/ptk --compare build/scene.ptk $(VIRGE_EMULATOR_DIR)/vm-test/out/potok.ppm
+# Tomb Raider in a window of 86Box, to play. The guest must have the demo in /games/TOMB.
+tombraider: guest emulator-dir
+	@[ -f dosemu/build/libplugin_sdl.so ] || $(MAKE) dosemu
+	@rm -rf build/tombraider && mkdir build/tombraider
+	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/tombraider.sh build/tombraider/
+	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/tombraider "sh ./tombraider.sh"
+
+widetest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-widetest"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh --slow 32 build "./vs3d-widetest"
 streamtest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 build "./vs3d-streamtest"
 	$(VIRGE_EMULATOR_DIR)/run-test.sh --time 3600 --slow 32 build "./vs3d-streamtest"

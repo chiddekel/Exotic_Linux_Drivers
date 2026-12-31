@@ -75,6 +75,39 @@ Constants are in `driver/vs3d_regs.h`. MMIO is the "new MMIO" window at BAR0 + 0
 - A pixel is drawn if its centre is inside. `lib/setup.c` moves all start values to the first
   pixel centre.
 
+## Moving a finished picture (sec. 10 and 21)
+
+`vs3d_scan()` in `driver/vs3d_core.c` computes everything, `vs3d_mode_view()` writes it.
+
+| Register | Use |
+|---|---|
+| CR0C, CR0D, CR69 | start address in dwords: moves the picture in steps of 2 pixels |
+| CR18, CR07 bit 4, CR09 bit 6, CR5E bit 6 | line compare: the lines below it come from address 0 |
+| CR67 bits 3-2 | 11 = Streams Processor on |
+| MM8180, 81C0, 81C8, 81F0, 81F4 | primary stream: format, address, stride, place, size. Shows the unmoved picture and the fixed lines |
+| MM8190, 8198, 81D0, 81D8, 81F8, 81FC | secondary stream: the moved and enlarged picture on top of it |
+| MM81E0, 81E4, 81E8 | vertical scale: lines are repeated |
+
+- An address of a stream must be a multiple of 8 bytes, 4 pixels. The window starts 0 to 3 pixels
+  further right instead; there the primary stream is seen.
+- Scale and window take effect at the next VSYNC. For the addresses the data book does not say
+  when. Card: is there ever a torn picture?
+- Scale values: the driver writes K1 = W0 and K2 = W0 - W1 with a start value that samples the
+  middle of each pixel. The book gives K1 = W0 - 1 and another start value. Both are in range.
+  Card: `vs3d-widetest` and a look at the edges of the picture.
+- Emulator: 86Box v6.0 adds K1 and K2 once instead of twice, does not start again at each line,
+  begins one pixel too far right, and uses new values in the middle of a frame. Commit 1489f06
+  corrects the counters. `research/148/emulator` does both for v6.0; with it, all pictures of
+  `vs3d-widetest` are equal to the model (`build/scancheck`).
+- Emulator: it widens this 320x480 mode by itself, but only the primary stream.
+
+## Leaving out repeated values
+
+`VS3D_SUBMIT_DELTA` (paced only) does not write a register again that already has the value. It
+relies on registers keeping their values after a triangle. The data book does not promise that.
+Card: `vs3d-widetest` compares the pictures. No gain is known: in the emulator the comparison
+costs more than the writes.
+
 ## Differences between the data book and the emulator
 
 | Subject | Data book | 86Box v6.0 | Handling |

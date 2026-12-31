@@ -17,13 +17,17 @@ struct vs3d_cmdbuf {
 	unsigned triangles;
 	double pixels;		/* area of all triangles */
 	int lit;		/* textures are multiplied by r, g, b */
+	int key;		/* with lit: texels with alpha 0 are left out */
+	double alpha;		/* without texture: 255 covers, less mixes with the picture */
 	int overflow;
+	int width, height;	/* of the picture; triangles are clipped to it */
+	double left;		/* added to x: columns of the picture left of the screen */
 };
 
 void vs3d_cmdbuf_init(struct vs3d_cmdbuf *c, unsigned *dw, unsigned max, int uv_shift);
 
 /* tex_base: VRAM offset of a 128x128 ARGB1555 texture, or 0 for a Gouraud triangle.
- * Clips to the 320x240 screen; may emit up to six triangles or none. */
+ * Clips to the picture, 320x240 unless width and height were changed; may emit up to six triangles or none. */
 void vs3d_emit(struct vs3d_cmdbuf *c, const struct vs3d_vertex v[3], unsigned tex_base);
 
 /* floor() for values that fit into an int. The one of the C library costs about as much as a

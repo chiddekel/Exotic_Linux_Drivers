@@ -6,6 +6,8 @@
  * While a program shows its own pictures through /dev/vs3d, the lines are read from the video memory
  * at the address that the card displays. Only then /dev/fb0 does not change.
  *
+ * GAMEPROBE=keys only presses the keys: reading the lines takes a part of the CPU from the game.
+ *
  * A picture is counted per line: each of 24 single lines counts how often it changes, and the
  * line that changes most often gives the pictures per second. So a picture that is drawn in
  * pieces is counted once. Two equal pictures in a row are not seen. */
@@ -63,7 +65,8 @@ static void key(int fd, int code, int down)
 	struct input_event e[2] = { { .type = EV_KEY, .code = code, .value = down },
 				    { .type = EV_SYN, .code = SYN_REPORT } };
 
-	if (write(fd, e, sizeof(e)) != sizeof(e))
+	/* Linux 3.2 takes one event for each write */
+	if (write(fd, &e[0], sizeof(e[0])) != sizeof(e[0]) || write(fd, &e[1], sizeof(e[1])) != sizeof(e[1]))
 		perror("uinput");
 }
 
@@ -203,13 +206,14 @@ int main(int argc, char **argv)
 	unsigned last[LINES] = { 0 }, count[LINES] = { 0 }, samples = 0, i;
 	struct fb_var_screeninfo v;
 	struct fb_fix_screeninfo x;
-	int fb = open("/dev/fb0", O_RDWR), kb = keyboard(), window = 0, status = 0;
+	int fb = open("/dev/fb0", O_RDWR), kb = keyboard(), window = 0, status = 0, keys_only;
 	const unsigned char *mem, *shown;
 	unsigned lines;
 	double begin, t, since, limit;
 	char *plan, *next;
 	pid_t child;
 
+	keys_only = getenv("GAMEPROBE") && !strcmp(getenv("GAMEPROBE"), "keys");
 	if (argc < 5 || fb < 0 || ioctl(fb, FBIOGET_FSCREENINFO, &x))
 		return 2;
 	mem = mmap(NULL, x.smem_len, PROT_READ, MAP_SHARED, fb, 0);
@@ -234,6 +238,16 @@ int main(int argc, char **argv)
 	while ((t = now()) - begin < limit && !waitpid(child, &status, WNOHANG)) {
 		struct timespec nap = { 0, 5000000 };
 
+		if (keys_only) {
+			if (next && t - begin >= atof(next)) {
+				if (strchr(next, ':') && kb >= 0)
+					press(kb, strchr(next, ':') + 1);
+				next = strtok(NULL, " ");
+			}
+			nap.tv_nsec = 100000000;
+			nanosleep(&nap, NULL);
+			continue;
+		}
 		if (ioctl(fb, FBIOGET_VSCREENINFO, &v) || ioctl(fb, FBIOGET_FSCREENINFO, &x))
 			break;
 		shown = card_mode(&v, &x);

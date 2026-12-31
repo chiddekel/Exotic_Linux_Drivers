@@ -55,6 +55,7 @@ struct frame {
 	u32 after_flip;		/* guest: number of the flip that must be on the screen first */
 	bool given;		/* the card has every command; only then it can be complete */
 	u64 textures;
+	struct vs3d_motion motion;
 };
 
 struct vs3d {
@@ -80,6 +81,11 @@ struct vs3d {
 	u64 vblank_at, clock_at;	/* time of the last retrace, 0: none seen yet; of the start */
 	u32 flip_fence, flip_pace;	/* complete, not on the screen yet; 0: none */
 	u64 flip_since, flip_at;	/* frame complete; address written, 0: not yet */
+	/* Wide mode: how the picture in each buffer moves while it is on the screen. */
+	struct vs3d_wide wide;
+	struct vs3d_motion motion[2], next_motion;
+	u32 motion_from[2];	/* number of its first retrace; counts from the flip */
+	u32 view_for;		/* the view of this retrace is written */
 	/* Guest flips are numbered: ordered by the program, written to the card when the frame before
 	 * them is complete, shown after the next retrace. Only one may wait to be written. */
 	u32 guest_ordered, guest_written, guest_shown;
@@ -106,6 +112,20 @@ static u32 status(struct vs3d *d)
 {
 	d->stats.status_reads++;
 	return rd32(d, SUBSYS);
+}
+
+static u32 pitch(const struct vs3d *d) { return VS3D_PITCH + 4 * d->wide.margin; }
+
+/* Shows a buffer from the next retrace on. */
+static void show(struct vs3d *d, u32 i, u32 step)
+{
+	const struct vs3d_motion *m = &d->motion[i];
+
+	if (d->wide.margin || d->wide.hud || d->wide.zoom)
+		vs3d_mode_view(d->mm, &d->wide, buf_offset[i], m->pan + (s32)step * m->pan_step,
+			       m->zoom + (s32)step * m->zoom_step);
+	else
+		vs3d_mode_flip(buf_offset[i]);
 }
 
 static void set_enables(struct vs3d *d, u32 en)
@@ -166,14 +186,50 @@ static bool guest_busy(struct vs3d *d)
 	return d->guest_ordered != d->guest_shown;
 }
 
+/* The picture on the screen moves, and its next position is not written yet. */
+static bool view_wanted(struct vs3d *d)
+{
+	u32 i = d->flip_fence ? !d->front : d->front, next = d->vblank + 1;
+
+	return d->clock && d->vblank_at && !d->flip_at && d->view_for != next &&
+	       (d->motion[i].pan_step || d->motion[i].zoom_step) && next - d->motion_from[i] <= VS3D_MAX_PACE;
+}
+
+/* ns until the address may be written for the next retrace, or for the one after it */
+static s64 view_delay(struct vs3d *d)
+{
+	s64 age = now_ns() - d->vblank_at;
+
+	if (age < FLIP_AFTER_NS)
+		return FLIP_AFTER_NS - age;
+	if (age > PERIOD_NS - (d->have_irq ? FLIP_BEFORE_NS : FLIP_BEFORE_TIMER_NS))
+		return max_t(s64, PERIOD_NS + FLIP_AFTER_NS - age, NSEC_PER_MSEC);
+	return 0;
+}
+
+static void try_view(struct vs3d *d)
+{
+	u32 i = d->flip_fence ? !d->front : d->front;
+
+	if (!view_wanted(d) || view_delay(d))
+		return;
+	d->view_for = d->vblank + 1;
+	d->stats.views++;
+	show(d, i, d->view_for - d->motion_from[i]);
+}
+
 static ktime_t timer_period(struct vs3d *d)
 {
 	struct frame *f = d->active;
+	bool view = view_wanted(d);
+	s64 flip = d->flip_fence && !d->flip_at ? flip_delay(d) : LLONG_MAX;
 
 	if (d->clock && !d->have_irq)	/* also while a frame draws, or retraces are seen late */
 		return ktime_set(0, NSEC_PER_MSEC);
-	if (d->flip_fence && !d->flip_at)
-		return ktime_set(0, clamp_t(s64, flip_delay(d), 50000, 10 * NSEC_PER_MSEC));
+	if (view)
+		flip = min(flip, view_delay(d));
+	if (flip != LLONG_MAX)
+		return ktime_set(0, clamp_t(s64, flip, 50000, 10 * NSEC_PER_MSEC));
 	if (d->flip_fence || d->guest_written != d->guest_shown)	/* the interrupt comes first, unless it gets lost */
 		return ktime_set(0, 25 * NSEC_PER_MSEC);
 	if (f && (f->flags & VS3D_SUBMIT_DMA) && f->pos < f->n)
@@ -201,7 +257,7 @@ static void try_flip(struct vs3d *d)
 	/* With a very slow timer the window may never be met. A frame must not wait forever. */
 	if (flip_delay(d) && now_ns() - d->flip_since < (d->flip_pace + 4) * (u64)PERIOD_NS)
 		return;
-	vs3d_mode_flip(buf_offset[d->front]);
+	show(d, d->front, 0);
 	d->flip_at = now_ns();
 }
 
@@ -231,6 +287,7 @@ static void vblank(struct vs3d *d)
 			h->vblank = d->vblank;
 		}
 		d->shown = d->vblank;
+		d->motion_from[d->front] = d->vblank;
 		d->flip_fence = 0;
 		d->flip_at = 0;
 		wake_up_all(&d->wq);
@@ -298,10 +355,10 @@ static void start(struct vs3d *d, struct frame *f)
 	*p++ = PKT(Z_BASE, 6);
 	*p++ = 0;
 	*p++ = buf_offset[back];
-	*p++ = VS3D_WIDTH - 1;
-	*p++ = VS3D_HEIGHT - 1;
-	*p++ = VS3D_PITCH << 16 | 2 << VS3D_TEX_LOG2;
-	*p++ = VS3D_PITCH;
+	*p++ = VS3D_WIDTH + 2 * d->wide.margin - 1;
+	*p++ = VS3D_HEIGHT - d->wide.hud - 1;
+	*p++ = pitch(d) << 16 | 2 << VS3D_TEX_LOG2;
+	*p++ = pitch(d);
 	*p++ = PKT(CMD_SET, 3);
 	*p++ = CMD_NOP;
 	*p++ = 0;
@@ -311,6 +368,7 @@ static void start(struct vs3d *d, struct frame *f)
 	f->given = false;
 	d->active = f;
 	d->buf_fence[back] = f->fence;
+	d->motion[back] = f->motion;
 	d->progress_at = jiffies;
 	d->hist[f->fence & 7].t_start = now_ns();
 	arm_timer(d);
@@ -363,7 +421,7 @@ static void finish(struct vs3d *d, struct frame *f, int by)
 			d->flip_since = now_ns();
 			d->flip_at = 0;
 		} else {
-			vs3d_mode_flip(buf_offset[d->front]);
+			show(d, d->front, 0);
 		}
 	}
 	d->done_fence = f->fence;
@@ -390,6 +448,7 @@ static void kick(struct vs3d *d, int by)
 	if (!d->dead) {
 		poll_vblank(d);
 		try_flip(d);
+		try_view(d);
 	}
 	for (;;) {
 		struct frame *f = d->active;
@@ -500,7 +559,7 @@ static enum hrtimer_restart timer_fn(struct hrtimer *t)
 	kick(d, VS3D_BY_TIMER);
 	watchdog(d);
 	d->in_timer = false;
-	if ((d->active || d->flip_fence || guest_busy(d)) && !d->closing && !d->dead) {
+	if ((d->active || d->flip_fence || guest_busy(d) || view_wanted(d)) && !d->closing && !d->dead) {
 		/* not hrtimer_forward(): without high resolution it adds a whole tick */
 		hrtimer_set_expires(t, ktime_add(ktime_get(), timer_period(d)));
 		ret = HRTIMER_RESTART;
@@ -526,6 +585,8 @@ static irqreturn_t irq_fn(int irq, void *arg)
 	if (st & ST_VSY)
 		vblank(d);
 	kick(d, VS3D_BY_IRQ);
+	if ((st & ST_VSY) && view_wanted(d) && !d->closing && !d->dead)
+		arm_timer(d);
 	spin_unlock(&d->lock);
 	return IRQ_HANDLED;
 }
@@ -585,15 +646,28 @@ static int have_free(struct vs3d *d)
 /* Paced submission: bursts of the reported free slots, one status read per burst. */
 static int feed_paced(struct vs3d *d, struct frame *f)
 {
-	u32 slots = 0;
+	struct vs3d_shadow shadow = { { 0 } };	/* the frame before may have been anybody's */
+	const char *why = "S3d FIFO stays full";
+	u32 slots = 0, skipped = 0, st;
 	u64 t = now_ns();
 
 	while (f->pos < f->n) {
 		u32 h = f->cmd[f->pos++], reg = PKT_REG(h), len = PKT_LEN(h);
 
 		for (; len; len--, reg += 4) {
+			if ((f->flags & VS3D_SUBMIT_DELTA) &&
+			    !vs3d_shadow_write(&shadow, reg, f->cmd[f->pos])) {
+				f->pos++;
+				skipped++;
+				continue;
+			}
 			while (!slots) {
-				slots = ST_SLOTS(status(d));
+				st = status(d);
+				if (vs3d_bad_status(st)) {
+					why = "the card gives no valid status";
+					goto hung;
+				}
+				slots = ST_SLOTS(st);
 				if (!slots && time_after(jiffies, d->progress_at + WATCHDOG))
 					goto hung;
 				if (slots)
@@ -602,8 +676,6 @@ static int feed_paced(struct vs3d *d, struct frame *f)
 			slots--;
 			wr32(d, reg, f->cmd[f->pos++]);
 			if (reg == TY01_Y12 && (f->flags & VS3D_SUBMIT_SYNC)) {
-				u32 st;
-
 				do {
 					st = status(d);
 					if (time_after(jiffies, d->progress_at + WATCHDOG))
@@ -617,6 +689,7 @@ static int feed_paced(struct vs3d *d, struct frame *f)
 		cond_resched();
 	}
 	d->stats.paced_ns += now_ns() - t;
+	d->stats.reg_skipped += skipped;
 	spin_lock_irq(&d->lock);
 	if (!d->dead) {
 		released(d, f);
@@ -627,7 +700,7 @@ static int feed_paced(struct vs3d *d, struct frame *f)
 hung:
 	spin_lock_irq(&d->lock);
 	if (!d->dead)
-		engine_reset(d, "S3d FIFO stays full");
+		engine_reset(d, why);
 	spin_unlock_irq(&d->lock);
 	return -EIO;
 }
@@ -653,7 +726,8 @@ static int do_submit(struct vs3d *d, struct vs3d_submit *s)
 	long left;
 	int ret = 0;
 
-	if ((s->bytes & 3) || (s->flags & ~63u) ||
+	if ((s->bytes & 3) || (s->flags & ~127u) ||
+	    ((s->flags & VS3D_SUBMIT_DELTA) && ((s->flags & VS3D_SUBMIT_DMA) || d->guest)) ||
 	    ((s->flags & VS3D_SUBMIT_CLOCK) &&
 	     (!(s->flags & VS3D_SUBMIT_DMA) || d->guest || !s->pace || s->pace > VS3D_MAX_PACE)) ||
 	    (!(s->flags & VS3D_SUBMIT_DMA) && (s->flags & VS3D_SUBMIT_HOLD)) ||
@@ -735,6 +809,8 @@ static int do_submit(struct vs3d *d, struct vs3d_submit *s)
 	s->fence = f->fence = d->last_fence;
 	f->flags = s->flags;
 	f->pace = s->pace;
+	f->motion = d->next_motion;
+	memset(&d->next_motion, 0, sizeof(d->next_motion));
 	/* The guest saw its own retrace, not the one of the monitor, and may already clear the
 	 * buffer that is still on the screen. The commands wait for that, the program does not. */
 	f->after_flip = d->guest_ordered;
@@ -870,7 +946,8 @@ static int do_upload(struct vs3d *d, struct vs3d_upload *u)
 static int do_readback(struct vs3d *d, struct vs3d_readback *r)
 {
 	void __user *to = (void __user *)(unsigned long)r->data;
-	int i, ret;
+	int i, y, ret, moving = VS3D_HEIGHT - (d->wide.zoom ? 0 : d->wide.hud);
+	u32 at;
 
 	if (!d->mode_set)
 		return -ENXIO;
@@ -887,9 +964,11 @@ static int do_readback(struct vs3d *d, struct vs3d_readback *r)
 	for (i = 0; i < 2; i++) {
 		if (d->buf_fence[i] != r->fence)
 			continue;
-		if (copy_to_user(to, (void __force *)(d->vram + buf_offset[i]),
-				 VS3D_PITCH * VS3D_HEIGHT))
-			return -EFAULT;
+		for (y = 0; y < VS3D_HEIGHT; y++) {	/* fixed lines of the CRTC: from address 0 */
+			at = y < moving ? buf_offset[i] + y * pitch(d) + 2 * d->wide.margin : (y - moving) * pitch(d);
+			if (copy_to_user(to + y * VS3D_PITCH, (void __force *)(d->vram + at), VS3D_PITCH))
+				return -EFAULT;
+		}
 		if (d->buf_fence[i] == r->fence)
 			return 0;
 	}
@@ -934,10 +1013,68 @@ static bool quiesce(struct vs3d *d)
 	return off;
 }
 
-/* guest: NULL for the 320x240 mode of this driver. A guest keeps the video memory. */
-static int do_set_mode(struct vs3d *d, const struct vs3d_guest *guest)
+/* Replaces the motion of the next frame, or of one that is waiting, drawn or on the screen. */
+static int do_motion(struct vs3d *d, const struct vs3d_motion *m)
 {
-	int ret = guest ? vs3d_fb_guest_check(guest) : 0;
+	const s32 value[] = { m->pan, m->pan_step, m->zoom, m->zoom_step };
+	int i, ret = -EINVAL;
+
+	if (!d->mode_set || d->guest)
+		return -ENXIO;
+	if (m->pad)
+		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(value); i++)		/* not abs(): it leaves INT_MIN negative */
+		if (value[i] < -256 * VS3D_WIDTH || value[i] > 256 * VS3D_WIDTH)
+			return -EINVAL;
+	if (!m->fence) {
+		d->next_motion = *m;
+		return 0;
+	}
+	spin_lock_irq(&d->lock);
+	for (i = 0; i < 2; i++) {
+		if (d->frame[i].state >= F_HELD && d->frame[i].fence == m->fence) {
+			d->frame[i].motion = *m;
+			ret = 0;
+		}
+		if (d->buf_fence[i] == m->fence) {
+			d->motion[i] = *m;
+			d->motion_from[i] = d->vblank + 1;
+			d->view_for = d->vblank;	/* write the coming one again */
+			ret = 0;
+		}
+	}
+	if (!ret && !d->dead) {
+		try_view(d);
+		if (view_wanted(d))
+			arm_timer(d);
+	}
+	spin_unlock_irq(&d->lock);
+	return ret;
+}
+
+/* The lines at the bottom. They are in no picture that moves: at address 0, where the CRTC goes
+ * on after the line compare, or in both buffers, under the primary stream only. */
+static int do_hud(struct vs3d *d, const struct vs3d_hud *h)
+{
+	const u8 __user *from = (const u8 __user *)(unsigned long)h->data;
+	u32 y, i, at;
+
+	if (!d->mode_set || d->guest || !d->wide.hud)
+		return -ENXIO;
+	for (i = 0; i < 1 + d->wide.zoom; i++) {
+		at = d->wide.zoom ? buf_offset[i] + (VS3D_HEIGHT - d->wide.hud) * pitch(d) + 2 * d->wide.margin : 0;
+		for (y = 0; y < d->wide.hud; y++)
+			if (copy_from_user((void __force *)(d->vram + at + y * pitch(d)), from + y * VS3D_PITCH,
+					   VS3D_PITCH))
+				return -EFAULT;
+	}
+	return 0;
+}
+
+/* guest and wide: NULL for the 320x240 mode of this driver. A guest keeps the video memory. */
+static int do_set_mode(struct vs3d *d, const struct vs3d_guest *guest, const struct vs3d_wide *wide)
+{
+	int ret = guest ? vs3d_fb_guest_check(guest) : wide && vs3d_wide_check(wide) ? -EINVAL : 0;
 
 	if (ret)
 		return ret;
@@ -953,15 +1090,22 @@ static int do_set_mode(struct vs3d *d, const struct vs3d_guest *guest)
 	} else {
 		vs3d_mode_set();
 		memset_io(d->vram, 0, VS3D_VRAM_BYTES);
+		if (wide)
+			vs3d_mode_wide(d->mm, wide);
 	}
 	readl(d->vram);
 
 	spin_lock_irq(&d->lock);
 	d->front = 0;
+	memset(&d->wide, 0, sizeof(d->wide));
+	if (wide)
+		d->wide = *wide;
+	memset(d->motion, 0, sizeof(d->motion));
+	memset(&d->next_motion, 0, sizeof(d->next_motion));
 	d->pal_given = d->pal_with_order = d->pal_with_write = d->pal_known = false;
 	d->buf_fence[0] = d->buf_fence[1] = 0;
 	if (!guest)
-		vs3d_mode_flip(buf_offset[0]);
+		show(d, 0, 0);
 	wr32(d, SUBSYS, S3D_ENABLE | ST_ALL);
 	d->enables = d->enabled_status = 0;
 	pci_set_master(d->pdev);
@@ -999,6 +1143,9 @@ static long vs3d_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 		struct vs3d_readback readback;
 		struct vs3d_stats stats;
 		struct vs3d_guest guest;
+		struct vs3d_wide wide;
+		struct vs3d_motion motion;
+		struct vs3d_hud hud;
 		u32 value;
 	} a;
 	int ret;
@@ -1034,10 +1181,19 @@ static long vs3d_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 		ret = 0;
 		break;
 	case VS3D_SET_MODE:
-		ret = do_set_mode(d, NULL);
+		ret = do_set_mode(d, NULL, NULL);
 		break;
 	case VS3D_GUEST_MODE:
-		ret = do_set_mode(d, &a.guest);
+		ret = do_set_mode(d, &a.guest, NULL);
+		break;
+	case VS3D_WIDE_MODE:
+		ret = do_set_mode(d, NULL, &a.wide);
+		break;
+	case VS3D_MOTION:
+		ret = do_motion(d, &a.motion);
+		break;
+	case VS3D_HUD:
+		ret = do_hud(d, &a.hud);
 		break;
 	case VS3D_GUEST_FLIP:
 		ret = do_guest_flip(d, a.value);

@@ -17,6 +17,7 @@
 #include "vs3d_ioctl.h"
 #include "vs3d_regs.h"
 #include "vs3d_out.h"
+#include "vs3d_phd.h"
 
 enum { PIECE = 60000, LINES = 16, BLIT = 0xcc << 17 | 3 << 25 | 2 << 10 | BLT_FROM_CPU | 1 << 5 | 1 << 1 | BLT_AUTOEXEC };
 
@@ -163,6 +164,15 @@ static int send_picture(void)
   return ioctl(fd, VS3D_GUEST_FLIP, &start);
 }
 
+/* The card is needed for the 3D pictures of the game: only one of the two can hold it. */
+void vs3d_out_release(void)
+{
+  if (fd < 0) return;
+  leave();
+  close(fd);
+  fd = -2;
+}
+
 int vs3d_out_update(vga_emu_update_type *veut)
 {
   static unsigned display_start, scan_len;
@@ -170,6 +180,7 @@ int vs3d_out_update(vga_emu_update_type *veut)
   int changed, i;
   double t;
 
+  if (vs3d_phd_update(vga.mode_class == GRAPH && vga.mode_type == P8)) return 0;
   if (vga.mode_class != GRAPH || vga.mode_type != P8 || fd == -1) {
     leave();
     return -1;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Host tests: triangle setup, packet encoding, validator, ring. Needs no emulator. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -530,6 +531,140 @@ static void test_image_packets(void)
 	passed++;
 }
 
+/* Triangles as feed_paced() gives them with VS3D_SUBMIT_DELTA. */
+static unsigned delta(const unsigned *cmd, unsigned n, unsigned *out, int trigger)
+{
+	struct vs3d_shadow s = { { 0 } };
+	unsigned pos = 0, m = 0, i;
+
+	while (pos < n) {
+		unsigned reg = PKT_REG(cmd[pos]), len = PKT_LEN(cmd[pos]);
+
+		for (i = 1; i <= len; i++, reg += 4)
+			if (vs3d_shadow_write(&s, reg, cmd[pos + i]) && (trigger || reg != TY01_Y12)) {
+				out[m++] = PKT(reg, 1);
+				out[m++] = cmd[pos + i];
+			}
+		pos += len + 1;
+	}
+	return m;
+}
+
+static void test_delta(void)
+{
+	static unsigned few[2 * VS3D_MAX_CMD_BYTES / 4];
+	static unsigned short full[320 * 240];
+	unsigned short *got = (unsigned short *)(vram + VS3D_BUF0);
+	struct vs3d_shadow s = { { 0 } };
+	struct vs3d_vertex v[3 * 60];
+	struct vs3d_cmdbuf c;
+	int round, i, same = 0, caught = 0, drawn = 0;
+	long all = 0, kept = 0;
+
+	for (round = 0; round < 40; round++) {
+		int base = round & 1 ? VS3D_TEX_BASE : 0, tris, less;
+
+		for (i = 0; i < 60; i++) {	/* a strip of tiles, with the same triangle twice at times */
+			double x = i % 10 * 32, y = i / 10 * 40, z = rnd(0, 20);
+			struct vs3d_vertex t[3] = { { x + 1, y + 1, 0, 0, 90, 90, 90 },
+						    { x + 30, y + 1 + z, 64, 0, 90, 90, 90 },
+						    { x + 1, y + 38, 0, 64, 90, 90, 90 } };
+
+			memcpy(v + 3 * i, i % 7 == 6 ? v + 3 * i - 3 : t, sizeof(t));
+		}
+		c = compile(v, 60, base);
+		memset(got, 0, sizeof(full));
+		tris = model_run(vram, VS3D_BUF0, dw, c.n);
+		memcpy(full, got, sizeof(full));
+		less = delta(dw, c.n, few, 1);
+		for (i = 0; i < (int)c.n; i += PKT_LEN(dw[i]) + 1)
+			all += PKT_LEN(dw[i]);
+		kept += less / 2;
+		memset(got, 0, sizeof(full));
+		same += model_run(vram, VS3D_BUF0, few, less) == tris && !memcmp(full, got, sizeof(full));
+		/* The comparison must be able to fail: a card that changes its registers ... */
+		model_clobber = 1;
+		memset(got, 0, sizeof(full));
+		model_run(vram, VS3D_BUF0, few, less);
+		caught += memcmp(full, got, sizeof(full)) != 0;
+		memset(got, 0, sizeof(full));
+		model_run(vram, VS3D_BUF0, dw, c.n);	/* ... must still draw complete commands */
+		drawn += !memcmp(full, got, sizeof(full));
+		model_clobber = 0;
+	}
+	printf("register delta: %ld of %ld writes stay\n", kept, all);
+	CHECK(same == 40, "%d of 40 pictures are the same with fewer writes", same);
+	CHECK(kept < all, "nothing was left out");
+	CHECK(caught == 40, "a card that changes its registers was noticed in %d of 40 pictures", caught);
+	CHECK(drawn == 40, "complete commands do not depend on old registers: %d of 40", drawn);
+	{
+		int less = delta(dw, c.n, few, 0);
+
+		memset(got, 0, sizeof(full));
+		CHECK(!model_run(vram, VS3D_BUF0, few, less) && memcmp(full, got, sizeof(full)),
+		      "a lost trigger is not noticed");
+	}
+	CHECK(vs3d_shadow_write(&s, TXS, 0), "0 in an unknown register must be written");
+	CHECK(!vs3d_shadow_write(&s, TXS, 0) && vs3d_shadow_write(&s, TXS, 1), "known register");
+	CHECK(vs3d_shadow_write(&s, TY01_Y12, 5) && vs3d_shadow_write(&s, TY01_Y12, 5), "the trigger is always written");
+	CHECK(vs3d_shadow_write(&s, DEST_BASE, 5) && vs3d_shadow_write(&s, DEST_BASE, 5), "other registers are always written");
+	CHECK(vs3d_bad_status(~0u) && vs3d_bad_status(17 << 8) && !vs3d_bad_status(16 << 8 | ST_IDLE) && !vs3d_bad_status(0),
+	      "status check");
+}
+
+/* Every value reaches its register, no read leaves the buffer, and the pixels are the right ones. */
+static void test_scan(void)
+{
+	static unsigned short out[320 * 480];
+	int margin, hud, zoom, i, n = 0, x, y, worst_x = 0, worst_y = 0;
+
+	for (i = 0; i < 2000; i++) {
+		struct vs3d_wide w = { rand() % 9 * 4, rand() % (VS3D_MAX_HUD + 1), i & 1 };
+		struct vs3d_scan s;
+		int pan = (int)rnd(-40, 40) * 256 + rand() % 256, z = i % 6 == 1 ? 0 : (int)rnd(-5, 90) * 256 + rand() % 256;
+		int pitch = 320 + 2 * w.margin, w0, shift, rows = 240 - w.hud;
+		unsigned short *buf = (unsigned short *)(vram + VS3D_BUF0);
+
+		margin = w.margin;
+		hud = w.hud;
+		vs3d_scan(&w, pan, z, &s);
+		CHECK(!(s.start & (w.zoom ? 7 : 3)) && s.x < 4 && s.x + s.width == 320 && s.lines == 2u * rows,
+		      "start %#x, x %u, width %u, lines %u", s.start, s.x, s.width, s.lines);
+		CHECK(abs(s.acc_x) < 2048 && abs(s.k1_x) < 1024 && abs(s.k2_x) < 1024 && abs(s.acc_y) < 2048 &&
+		      abs(s.k1_y) < 1024 && abs(s.k2_y) < 1024, "a counter does not fit into its register");
+		if (n++ % 10 > 1)
+			continue;
+		/* pixel = its column, then its line; the HUD of the CRTC is at address 0 */
+		pan = pan < -margin * 256 && !w.zoom ? -margin * 256 : pan > margin * 256 && !w.zoom ? margin * 256 : pan;
+		zoom = !w.zoom || z < 0 ? 0 : z > 80 * 256 ? 80 * 256 : z;
+		w0 = 320 - (zoom + 128) / 256;
+		shift = margin * 256 + (320 - w0) * 128 + pan;
+		if (w.zoom)
+			shift = shift < 0 ? 0 : shift > (pitch - w0) * 256 ? (pitch - w0) * 256 : shift;
+		for (y = 0; y < 240 * pitch; y++)
+			buf[y] = y % pitch;
+		memset(vram, 0xff, 0x10000);
+		model_scanout(vram, VS3D_BUF0, &w, &s, out);
+		for (x = s.x; x < 320; x++) {
+			int d = abs(out[x] * 256 + 128 - shift - (int)((x + 0.5) * w0 / 320 * 256));
+
+			worst_x = d > worst_x ? d : worst_x;
+		}
+		for (y = 0; y < 240 * pitch; y++)
+			buf[y] = y / pitch;
+		model_scanout(vram, VS3D_BUF0, &w, &s, out);
+		for (y = 0; y < 2 * rows; y++) {
+			double want = 120 + ((y + 0.5) / 2 - 120) * w0 / 320;
+			int d = fabs(out[y * 320 + 100] + 0.5 - want) * 256;
+
+			worst_y = d > worst_y ? d : worst_y;
+		}
+		CHECK(!hud || out[479 * 320 + 100] == (w.zoom ? 239 : 0xffff), "HUD line shows %#x", out[479 * 320 + 100]);
+	}
+	printf("scanout: at most %.2f columns and %.2f lines beside the wanted place\n", worst_x / 256., worst_y / 256.);
+	CHECK(worst_x <= 2 * 256 && worst_y <= 256 * 5 / 4, "the scanout shows the wrong place");
+}
+
 int main(int argc, char **argv)
 {
 	static unsigned char cover[320 * 240];
@@ -553,6 +688,8 @@ int main(int argc, char **argv)
 	test_guest_validator();
 	test_image_packets();
 	test_ring();
+	test_delta();
+	test_scan();
 	reference(first, NULL, cover, image);
 	if (argc > 1)
 		write_ppm(argv[1], image);

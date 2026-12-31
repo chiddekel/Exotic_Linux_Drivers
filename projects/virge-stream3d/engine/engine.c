@@ -12,7 +12,7 @@
 #include "engine.h"
 
 #define NEAR 0.1
-#define FOCAL 200.0
+#define FOCAL VS3D_FOCAL
 #define CELLS (V3D_SECTOR * V3D_SECTOR)
 #define SECTOR_UNITS (V3D_SECTOR * V3D_CELL)
 #define MAX_SECTORS (V3D_MAX_CELLS * V3D_MAX_CELLS / CELLS)
@@ -328,7 +328,7 @@ static int in_view(const struct vs3d_world *w, double x, double z, double radius
 {
 	double dx = x - w->cam.x, dz = z - w->cam.z;
 	double side = fabs(dx * w->cos - dz * w->sin), ahead = dx * w->sin + dz * w->cos;
-	double slope = 160 / FOCAL;
+	double slope = (160 + w->cfg.margin) / FOCAL;
 
 	return ahead > -radius && side - ahead * slope < radius * sqrt(1 + slope * slope);
 }
@@ -466,7 +466,7 @@ static int polygon(struct vs3d_world *w, const struct point *in, int count, int 
 {
 	struct point p[5], q[4];
 	struct vs3d_vertex v[5], t[3];
-	int i, n = 0, out[5] = { 0 };
+	int i, n = 0, out[5] = { 0 }, side = 160 + w->cfg.margin;
 
 	for (i = 0; i < count; i++) {
 		double x = in[i].x - w->cam.x, z = in[i].z - w->cam.z;
@@ -476,8 +476,8 @@ static int polygon(struct vs3d_world *w, const struct point *in, int count, int 
 		q[i].y = in[i].y - w->cam.y;
 		q[i].z = x * w->sin + z * w->cos;
 		out[0] += q[i].z < NEAR;
-		out[1] += q[i].x * FOCAL > q[i].z * 160;
-		out[2] += q[i].x * FOCAL < q[i].z * -160;
+		out[1] += q[i].x * FOCAL > q[i].z * side;
+		out[2] += q[i].x * FOCAL < q[i].z * -side;
 		out[3] += q[i].y * FOCAL > q[i].z * 120;
 		out[4] += q[i].y * FOCAL < q[i].z * -120;
 	}
@@ -670,4 +670,50 @@ int vs3d_world_wall(const struct vs3d_world *w, int x, int z)
 {
 	return x < 0 || z < 0 || x >= w->head.width || z >= w->head.height ||
 	       w->cell[z * w->head.width + x];
+}
+
+/* --- How far away the picture is */
+
+static double ray(const struct vs3d_world *w, double x, double z, double dx, double dz)
+{
+	int cx = floor(x / V3D_CELL), cz = floor(z / V3D_CELL);
+	double tx = dx > 0 ? ((cx + 1) * V3D_CELL - x) / dx : dx < 0 ? (cx * V3D_CELL - x) / dx : HUGE_VAL;
+	double tz = dz > 0 ? ((cz + 1) * V3D_CELL - z) / dz : dz < 0 ? (cz * V3D_CELL - z) / dz : HUGE_VAL;
+	double t = 0;
+
+	while (!vs3d_world_wall(w, cx, cz) && t < 60) {	/* outside of the map is wall */
+		if (tx < tz) {
+			t = tx;
+			tx += V3D_CELL / fabs(dx);
+			cx += dx > 0 ? 1 : -1;
+		} else {
+			t = tz;
+			tz += V3D_CELL / fabs(dz);
+			cz += dz > 0 ? 1 : -1;
+		}
+	}
+	return t;
+}
+
+double vs3d_world_depth(const struct vs3d_world *w, const struct vs3d_camera *cam)
+{
+	double z[35], s = sin(cam->yaw), c = cos(cam->yaw);
+	int i, j, k, n = 0;
+
+	for (i = -3; i <= 3; i++) {
+		double x = i * 45 / FOCAL, wall = ray(w, cam->x, cam->z, s + c * x, c - s * x);
+
+		for (j = -2; j <= 2; j++) {	/* the floor or the ceiling may be nearer */
+			double y = j * 48 / FOCAL, d = wall;
+
+			if (y > 0)
+				d = fmin(d, (V3D_CELL - cam->y) / y);
+			else if (y < 0)
+				d = fmin(d, cam->y / -y);
+			for (k = n++; k > 0 && z[k - 1] > d; k--)
+				z[k] = z[k - 1];
+			z[k] = d;
+		}
+	}
+	return z[n / 2];
 }

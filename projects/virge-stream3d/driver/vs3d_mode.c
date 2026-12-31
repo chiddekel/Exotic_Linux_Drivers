@@ -165,6 +165,54 @@ void vs3d_mode_flip(u32 vram_offset)
 	vga_io_w(VGA_CRT_IC, index);
 }
 
+void vs3d_mode_wide(void __iomem *mm, const struct vs3d_wide *w)
+{
+	u32 pitch = VS3D_PITCH + 4 * w->margin;
+	int split = 2 * (VS3D_HEIGHT - w->hud) - 1;
+
+	crt(0x13, pitch / 8);
+	if (!w->zoom) {
+		if (w->hud) {		/* the line after this one comes from address 0 */
+			crt(0x18, split);
+			crt_mask(0x07, split >> 4, 0x10);
+			crt_mask(0x09, split >> 3, 0x40);
+			crt_mask(0x5e, split >> 4, 0x40);
+		}
+		return;
+	}
+	writel(STREAM_RGB555, mm + PRI_CTRL);
+	writel(0, mm + KEY_CTRL);
+	writel(0, mm + BLEND_CTRL);
+	writel(0, mm + STREAM_BUFFER);
+	writel(0, mm + OPAQUE_CTRL);
+	writel(pitch, mm + PRI_STRIDE);
+	writel(pitch, mm + SEC_STRIDE);
+	writel(1 << 16 | 1, mm + PRI_START);
+	writel((VS3D_WIDTH - 1) << 16 | 2 * VS3D_HEIGHT, mm + PRI_SIZE);
+	crt_mask(0x67, 0x0c, 0x0c);
+}
+
+void vs3d_mode_view(void __iomem *mm, const struct vs3d_wide *w, u32 buffer, s32 pan, s32 zoom)
+{
+	struct vs3d_scan s;
+
+	vs3d_scan(w, pan, zoom, &s);
+	if (!w->zoom) {
+		vs3d_mode_flip(buffer + s.start);
+		return;
+	}
+	/* Not moved: seen where the moved picture ends, and it has the lines of the HUD. */
+	writel(buffer + 2 * w->margin, mm + PRI_FB0);
+	writel(buffer + s.start, mm + SEC_FB0);
+	writel(STREAM_RGB555 | (s.acc_x & 0xfff), mm + SEC_CTRL);
+	writel((s.k2_x & 0x7ff) << 16 | s.k1_x, mm + SEC_SCALE);
+	writel(s.k1_y, mm + SEC_K1_VERT);
+	writel(s.k2_y & 0x7ff, mm + SEC_K2_VERT);
+	writel(s.acc_y & 0xfff, mm + SEC_DDA_VERT);
+	writel((s.x + 1) << 16 | 1, mm + SEC_START);
+	writel((s.width - 1) << 16 | s.lines, mm + SEC_SIZE);
+}
+
 int vs3d_mode_in_retrace(void)
 {
 	return vga_io_r(0x3da) & 8;

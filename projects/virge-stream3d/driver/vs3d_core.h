@@ -22,6 +22,30 @@ int vs3d_validate(const __u32 *cmd, __u32 n, struct vs3d_check *c);
  * picture in image packets, because the engine waits for ever for a missing dword. */
 int vs3d_validate_guest(const __u32 *cmd, __u32 n, struct vs3d_check *c);
 
+/* What the scanout must do to show a buffer moved by pan and enlarged by zoom (1/256 pixel).
+ * With the Streams Processor, two hardware counters pick the source pixels: the horizontal one
+ * is tested before it is changed, the vertical one after. */
+struct vs3d_scan {
+	__u32 start;		/* byte offset in the buffer of the first pixel shown */
+	__u32 x;		/* first screen column of the moved picture, 0 to 3 */
+	__u32 width, lines;	/* of the moved picture on the screen; two lines for a line of 240 */
+	__s32 acc_x, k1_x, k2_x;
+	__s32 acc_y, k1_y, k2_y;
+};
+int vs3d_wide_check(const struct vs3d_wide *w);
+void vs3d_scan(const struct vs3d_wide *w, __s32 pan, __s32 zoom, struct vs3d_scan *s);
+
+/* Register values that the card holds; {0}: nothing known. */
+struct vs3d_shadow {
+	__u32 last[(TYS - TEX_BASE) / 4 + 1];
+	__u64 known;
+};
+/* 0: the write changes nothing and may be left out. Never for the register that draws. */
+int vs3d_shadow_write(struct vs3d_shadow *s, __u32 reg, __u32 value);
+
+/* The card does not answer, or reports what it cannot have. */
+static inline int vs3d_bad_status(__u32 st) { return st == ~0u || ST_SLOTS(st) > 16; }
+
 struct vs3d_ring {
 	__u32 *mem;
 	__u32 size;	/* dwords, power of two */

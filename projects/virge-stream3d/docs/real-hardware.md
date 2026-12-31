@@ -23,6 +23,8 @@ modprobe svgalib && insmod ./vs3d.ko && dmesg | tail -3
 ./vs3d-triangle 3 triangle.ppm      # look at the monitor: two triangles, then text again
 ./vs3d-probe | tee probe.txt        # basic speeds
 ./vs3d-test --quick .               # must end with fail=0 before any timing counts
+./vs3d-widetest                     # moved pictures, register delta; look at the monitor
+./vs3d-potok --pace 4 scene.ptk     # a body that moves to the left
 ./vs3d-bench --config BASE --out card.json
 ./vs3d-bench --config +1 --out card.json
 ./vs3d-bench --config +3 --out card.json
@@ -49,4 +51,11 @@ Commit the source before measuring, so that the report names an exact version.
 - Is the U and V format the one of the data book? `vs3d-test` prints the shift: 19 is the data
   book, 20 is 86Box.
 - Do uploads during drawing slow the engine down?
+- Do registers keep their values after a triangle? If `vs3d-widetest` fails only at "register
+  delta", do not use `vs3d_delta()`.
+- Do new stream addresses wait for the VSYNC? Watch `vs3d-walk --move zoom level01.v3d` for torn
+  pictures, and `--move crtc` for comparison.
+- Do the fixed lines stay in place (line compare in an enhanced mode)?
+- Is the picture of the Streams Processor the right size (320x240 on 640x480 timing)?
+- Does the Streams Processor slow the engine down? Compare the last three lines of `vs3d-probe`.
 - Does the PCI chipset handle a packet that is split at the end of the ring?

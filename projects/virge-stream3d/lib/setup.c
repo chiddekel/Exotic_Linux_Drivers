@@ -3,8 +3,6 @@
 #include "setup.h"
 #include "../driver/vs3d_regs.h"
 
-#define WIDTH 320
-#define HEIGHT 240
 #define MAX_TRI_DW 32	/* CMD_SET 4, TEX_BASE 3, two packets of 9, one of 7 */
 
 void vs3d_cmdbuf_init(struct vs3d_cmdbuf *c, unsigned *dw, unsigned max, int uv_shift)
@@ -14,34 +12,51 @@ void vs3d_cmdbuf_init(struct vs3d_cmdbuf *c, unsigned *dw, unsigned max, int uv_
 	c->max = max;
 	c->uv_shift = uv_shift;
 	c->set = c->tex = c->triangles = 0;
-	c->overflow = c->lit = 0;
+	c->overflow = c->lit = c->key = 0;
+	c->alpha = 255;
 	c->pixels = 0;
+	c->width = 320;
+	c->height = 240;
+	c->left = 0;
+}
+
+/* Doubles read as integers: comparisons of the FPU take longer than its additions. */
+typedef unsigned bits __attribute__((may_alias));
+#define LOW(d) (((const bits *)&(d))[0])
+#define HIGH(d) (((const bits *)&(d))[1])
+
+/* v * scale, rounded, its lowest 32 bits. The sum has them in its lowest bits. On a Pentium this
+ * takes about 8 cycles, a conversion with a check of the range 60. */
+static inline unsigned wrapped(double v, double scale)
+{
+	double sum = v * scale + 6755399441055744.0;	/* 1.5 * 2^52 */
+
+	return LOW(sum);
 }
 
 /* Slopes of almost horizontal edges can exceed any register; they are used for one line only. */
-static unsigned fix(double v, int bits)
+static inline int scaled(double v, double scale)
 {
-	double max = 2147483647.0 / (1 << bits);
+	double r = v * scale;
 
-	v = v > max ? max : v < -max ? -max : v;
-	return vs3d_floor(v * (1 << bits) + 0.5);
+	if ((HIGH(r) & 0x7fffffff) >= 0x41dfffff)	/* 2^31, almost */
+		return HIGH(r) >> 31 ? -0x7fffffff : 0x7fffffff;
+	return wrapped(r, 1);
 }
+#define fix(v, bits) scaled(v, (double)(1 << (bits)))
+
+static inline int limit(int v, int least, int most) { return v < least ? least : v > most ? most : v; }
 
 /* Two S8.7 values in one register. */
-static double s8_7(double v)
+static inline unsigned pair(double hi, double lo)
 {
-	return v < -256 ? -256 : v > 255.99 ? 255.99 : v;
+	return limit(fix(hi, 7), -32768, 32767) << 16 | (limit(fix(lo, 7), -32768, 32767) & 0xffff);
 }
 
-static unsigned pair(double hi, double lo)
-{
-	return (fix(s8_7(hi), 7) & 0xffff) << 16 | (fix(s8_7(lo), 7) & 0xffff);
-}
+static inline unsigned color(double v) { return limit(fix(v, 7), 0, 32767); }
 
-static double start_color(double v)
-{
-	return v < 0 ? 0 : v > 255.99 ? 255.99 : v;
-}
+static inline int same(const double *a, const double *b) { return LOW(*a) == LOW(*b) && HIGH(*a) == HIGH(*b); }
+static inline int gray(const struct vs3d_vertex *v) { return same(&v->r, &v->g) && same(&v->r, &v->b); }
 
 /* Vertices are inside the screen. Pixel (x, y) is drawn if its centre is inside; a centre on
  * an edge belongs to the triangle on its right or above, so neighbours never share pixels. */
@@ -50,7 +65,9 @@ static void setup(struct vs3d_cmdbuf *c, const struct vs3d_vertex *a, const stru
 {
 	const struct vs3d_vertex *v0 = a, *v1 = b, *v2 = d, *t;
 	double x0, y0, x1, y1, x2, y2, e02, e01, e12, xs, area, dir, inv;
-	unsigned set = !tex_base ? CMD_FLAT : c->lit ? CMD_LIT : CMD_TEX, *p;
+	double dx1, dx2, dy1, dy2, from_x, from_y;
+	unsigned set = !tex_base ? c->alpha < 255 ? CMD_MIX : CMD_FLAT :
+			c->lit ? c->key ? CMD_LIT_KEY : CMD_LIT : CMD_TEX, *p;
 	int ys, fy1, n01, n12;
 
 	/* v0 is the lowest point on the screen (largest y), v2 the highest. */
@@ -99,50 +116,64 @@ static void setup(struct vs3d_cmdbuf *c, const struct vs3d_vertex *a, const stru
 
 	/* Attribute gradients. dX is per pixel in drawing direction, dY per line along side 02. */
 #define GRAD(m) \
-	double m##x = ((v1->m - v0->m) * (y2 - y0) - (v2->m - v0->m) * (y1 - y0)) * inv, \
-	       m##y = ((v2->m - v0->m) * (x1 - x0) - (v1->m - v0->m) * (x2 - x0)) * inv, \
-	       m##s = v0->m + m##x * (xs - x0) + m##y * (ys - y0), \
+	double m##x = ((v1->m - v0->m) * dy2 - (v2->m - v0->m) * dy1) * inv, \
+	       m##y = ((v2->m - v0->m) * dx1 - (v1->m - v0->m) * dx2) * inv, \
+	       m##s = v0->m + m##x * from_x + m##y * from_y, \
 	       m##e = m##x * e02 - m##y
+	dx1 = x1 - x0, dx2 = x2 - x0, dy1 = y1 - y0, dy2 = y2 - y0;
+	from_x = xs - x0, from_y = ys - y0;
 	if (tex_base) {
 		GRAD(u);
 		GRAD(v);
-		int s = c->uv_shift;
-
+		double s = 1 << c->uv_shift, sx = s * dir;
 		/* The start value must not be negative; textures repeat every 128 texels. */
-		us -= 128 * vs3d_floor(us * (1 / 128.)) - 128;
-		vs -= 128 * vs3d_floor(vs * (1 / 128.)) - 128;
+		unsigned repeat = 128u << c->uv_shift;
+
 		*p++ = PKT(TDVDX, 8);
-		*p++ = fix(vx * dir, s);
-		*p++ = fix(ux * dir, s);
+		*p++ = scaled(vx, sx);
+		*p++ = scaled(ux, sx);
 		*p++ = 0;
-		*p++ = fix(ve, s);
-		*p++ = fix(ue, s);
+		*p++ = scaled(ve, s);
+		*p++ = scaled(ue, s);
 		*p++ = 0;
-		*p++ = fix(vs, s);
-		*p++ = fix(us, s);
+		*p++ = (wrapped(vs, s) & (repeat - 1)) | repeat;
+		*p++ = (wrapped(us, s) & (repeat - 1)) | repeat;
 	}
 	if (!tex_base || c->lit) {
+		unsigned alpha = color(tex_base ? 255 : c->alpha) << 16;
 		GRAD(r);
-		GRAD(g);
-		GRAD(b);
 
 		*p++ = PKT(TDGDX_DBDX, 6);
-		*p++ = pair(gx * dir, bx * dir);
-		*p++ = pair(0, rx * dir);
-		*p++ = pair(ge, be);
-		*p++ = pair(0, re);
-		*p++ = pair(start_color(gs), start_color(bs));
-		*p++ = pair(255, start_color(rs));
+		if (gray(v0) && gray(v1) && gray(v2)) {
+			unsigned x = pair(0, rx * dir), e = pair(0, re), first = color(rs);
+
+			*p++ = x << 16 | x;
+			*p++ = x;
+			*p++ = e << 16 | e;
+			*p++ = e;
+			*p++ = first << 16 | first;
+			*p++ = alpha | first;
+		} else {
+			GRAD(g);
+			GRAD(b);
+
+			*p++ = pair(gx * dir, bx * dir);
+			*p++ = pair(0, rx * dir);
+			*p++ = pair(ge, be);
+			*p++ = pair(0, re);
+			*p++ = color(gs) << 16 | color(bs);
+			*p++ = alpha | color(rs);
+		}
 	}
 #undef GRAD
 
 	*p++ = PKT(TDXDY12, 8);
 	*p++ = fix(e12, 20);
-	*p++ = fix(fmax(0, x1 + e12 * (y1 - fy1)), 20);
+	*p++ = limit(fix(x1 + e12 * (y1 - fy1), 20), 0, 0x7fffffff);
 	*p++ = fix(e01, 20);
-	*p++ = fix(fmax(0, x0 + e01 * (y0 - ys)), 20);
+	*p++ = limit(fix(x0 + e01 * (y0 - ys), 20), 0, 0x7fffffff);
 	*p++ = fix(e02, 20);
-	*p++ = fix(fmax(0, xs), 20);
+	*p++ = limit(fix(xs, 20), 0, 0x7fffffff);
 	*p++ = ys;
 	*p++ = (dir > 0 ? 1u << 31 : 0) | n01 << 16 | n12;
 	c->n = p - c->dw;
@@ -181,12 +212,21 @@ static int clip(struct vs3d_vertex *out, const struct vs3d_vertex *in, int n, in
 
 void vs3d_emit(struct vs3d_cmdbuf *c, const struct vs3d_vertex v[3], unsigned tex_base)
 {
-	struct vs3d_vertex a[8], b[8];
+	struct vs3d_vertex a[8], b[8], moved[3];
+	double width = c->width, height = c->height;
 	int i, n;
+
+	if (c->left) {
+		for (i = 0; i < 3; i++) {
+			moved[i] = v[i];
+			moved[i].x += c->left;
+		}
+		v = moved;
+	}
 
 	/* Most triangles are inside, with the limits of the clipping below. */
 	for (i = 0; i < 3; i++)
-		if (!(v[i].x >= 0.5 && v[i].x <= WIDTH && v[i].y >= 0 && v[i].y <= HEIGHT))
+		if (!(v[i].x >= 0.5 && v[i].x <= width && v[i].y >= 0 && v[i].y <= height))
 			break;
 	if (i == 3) {
 		setup(c, &v[0], &v[1], &v[2], tex_base);
@@ -194,14 +234,14 @@ void vs3d_emit(struct vs3d_cmdbuf *c, const struct vs3d_vertex v[3], unsigned te
 	}
 	/* Completely outside: nothing to do. */
 	if ((v[0].x < 0.5 && v[1].x < 0.5 && v[2].x < 0.5) || (v[0].y < 0 && v[1].y < 0 && v[2].y < 0) ||
-	    (v[0].x > WIDTH && v[1].x > WIDTH && v[2].x > WIDTH) ||
-	    (v[0].y > HEIGHT && v[1].y > HEIGHT && v[2].y > HEIGHT))
+	    (v[0].x > width && v[1].x > width && v[2].x > width) ||
+	    (v[0].y > height && v[1].y > height && v[2].y > height))
 		return;
 	/* The left limit is the centre of pixel 0: start values must not be negative. */
 	n = clip(a, v, 3, 0, 1, 0.5);
-	n = clip(b, a, n, 0, -1, WIDTH);
+	n = clip(b, a, n, 0, -1, width);
 	n = clip(a, b, n, 1, 1, 0);
-	n = clip(b, a, n, 1, -1, HEIGHT);
+	n = clip(b, a, n, 1, -1, height);
 	for (i = 1; i + 1 < n; i++)
 		setup(c, &b[0], &b[i], &b[i + 1], tex_base);
 }

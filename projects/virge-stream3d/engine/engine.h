@@ -18,6 +18,8 @@
 #include "format.h"
 #include "../lib/vs3d.h"
 
+#define VS3D_FOCAL 200.0	/* pixels: a view of 77 degrees */
+
 struct vs3d_camera { double x, y, z, yaw; };	/* y is up; yaw 0 looks along z */
 
 struct vs3d_world_config {
@@ -25,6 +27,7 @@ struct vs3d_world_config {
 	int uploads;		/* textures sent to the card per frame at most; default 4 */
 	int detail;		/* sectors nearer than this use the full mesh; default 2 */
 	int disk_ms;		/* tests: extra time of each read */
+	int margin;		/* draw this many columns more on both sides, see vs3d_wide() */
 	int wait;		/* load all wanted assets inside the tick, for repeatable pictures */
 };
 
@@ -51,5 +54,8 @@ void vs3d_world_stats(struct vs3d_world *w, struct vs3d_world_stats *out);
 
 const struct v3d_header *vs3d_world_header(const struct vs3d_world *w);
 const struct v3d_object *vs3d_world_objects(const struct vs3d_world *w);
+/* Typical distance of what the camera sees, for vs3d_motion(): a few rays through the cells, no
+ * look at the picture. */
+double vs3d_world_depth(const struct vs3d_world *w, const struct vs3d_camera *cam);
 int vs3d_world_wall(const struct vs3d_world *w, int cell_x, int cell_z);
 #endif

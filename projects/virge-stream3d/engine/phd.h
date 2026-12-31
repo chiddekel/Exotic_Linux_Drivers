@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MIT
+ * Draws the polygon list of a DOS game on the card. The software renderer of the game (Tomb
+ * Raider, 1996) sorts a list of screen polygons for each picture and then fills them with the CPU.
+ * This file reads the same list from the memory of the game and gives triangles to the card.
+ * The game is not changed and nothing of it is contained here; see docs/games.md. */
+#ifndef PHD_H
+#define PHD_H
+#include "../lib/vs3d.h"
+
+#define PHD_PAGES 32		/* texture pages of 256x256 pixels, 8 bits */
+#define PHD_MAX_ITEMS 8000
+
+/* Where the game keeps its data. The pointers are those of the game, valid in this process. */
+struct phd_scene {
+	const unsigned (*item)[2];	/* address of the record, depth; far ones first */
+	int items;
+	const unsigned char *const *page;	/* PHD_PAGES pointers, NULL: not used */
+	const unsigned char *sprite;	/* 16 bytes each: page, offset, width, height, ... */
+	const unsigned char *light;	/* 32 tables of 256 colours; number 16 changes nothing */
+	const unsigned char *palette;	/* of the level, 256 times r, g, b from 0 to 63 */
+	const unsigned char *shown;	/* on the screen now: differs while it fades */
+	const unsigned char *picture;	/* what the game drew itself below the polygons */
+	int width, height;		/* of that picture */
+	int left, top;			/* of the 3D view in it */
+};
+
+struct phd_stats {
+	unsigned frames, polygons, triangles, unknown, tiles, pictures;
+	unsigned bright, corners;	/* corners lighter than the texture, which the card cannot show */
+};
+
+struct phd;
+struct phd *phd_open(void);
+void phd_close(struct phd *p);
+void phd_new_textures(struct phd *p);	/* after another level was loaded */
+/* Between vs3d_begin() and vs3d_end(). -1: the list is not understood, nothing may be shown. */
+int phd_draw(struct phd *p, struct vs3d *g, const struct phd_scene *s);
+void phd_stats(struct phd *p, struct phd_stats *out);	/* and clears them */
+#endif
