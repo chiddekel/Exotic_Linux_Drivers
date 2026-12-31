@@ -6,7 +6,7 @@
 #include <linux/types.h>
 #include <linux/ioctl.h>
 
-#define VS3D_VERSION 4
+#define VS3D_VERSION 5
 
 #define VS3D_WIDTH 320
 #define VS3D_HEIGHT 240
@@ -147,6 +147,29 @@ struct vs3d_motion {
 	__u32 pad;
 };
 
+/* Rectangles that the 2D engine computes for the next SUBMIT, before its triangles or after them.
+ * Each bit of the result is a function of the same bit of the pattern, the source and the old
+ * destination: bit (pattern << 2 | source << 1 | destination) of `rop`. 0xcc copies. */
+#define VS3D_PREVIOUS 0		/* the frame before, as it was completed; only a source */
+#define VS3D_CURRENT 1		/* the frame that the triangles draw */
+#define VS3D_SLOT(n) (16 + (n))	/* texture slot n, 128x128 */
+#define VS3D_OP_AFTER 1		/* after the triangles; needs VS3D_SUBMIT_DMA */
+#define VS3D_MAX_OPS 64
+struct vs3d_op {
+	__u8 dst, src;		/* the same surface: the same rectangle, or one that does not touch */
+	__u8 rop, flags;
+	__u16 dx, dy, sx, sy;	/* pixels; in wide mode of the buffer, like the triangles */
+	__u16 w, h;
+	__u32 pattern[2];	/* 8x8 bits, aligned to the destination: 1 is fg, 0 is bg */
+	__u32 fg, bg;		/* 16 bits each */
+};
+
+struct vs3d_relate {
+	__u64 ops;		/* struct vs3d_op[n]; replaces what was given before */
+	__u32 n;		/* 0: none */
+	__u32 bad;		/* out, for EINVAL: the first operation that is not possible */
+};
+
 struct vs3d_hud {
 	__u64 data;		/* VS3D_PITCH * hud bytes */
 };
@@ -182,6 +205,7 @@ struct vs3d_palette {
 #define VS3D_WIDE_MODE _IOW('3', 13, struct vs3d_wide)	/* like SET_MODE */
 #define VS3D_MOTION _IOW('3', 14, struct vs3d_motion)
 #define VS3D_HUD _IOW('3', 15, struct vs3d_hud)
+#define VS3D_RELATE _IOWR('3', 16, struct vs3d_relate)
 /* Slow-device emulator only: hang the engine after n triangles. EPERM without test_stall=1. */
 #define VS3D_TEST_STALL _IOW('3', 9, __u32)
 

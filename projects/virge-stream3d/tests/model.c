@@ -87,6 +87,29 @@ static void half(unsigned char *vram, unsigned dest, int *y, int count, unsigned
 	}
 }
 
+/* A blit of the 2D engine; r[0] is BLT_SRC_BASE. The bits, not a table: another way than the driver. */
+static void blit(unsigned char *vram, const unsigned *r)
+{
+	unsigned rop = r[11] >> 17 & 255, w = (r[12] >> 16) + 1, h = r[12] & 0x7ff, x, y, k;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++) {
+			unsigned dx = (r[14] >> 16) + x, dy = (r[14] & 0x7ff) + y;
+			unsigned char *to = vram + r[1] + dy * (r[4] >> 16) + 2 * dx;
+			unsigned short s, d, p, out = 0;
+
+			if (dx < r[2] >> 16 || dx > (r[2] & 0x7ff) || dy < r[3] >> 16 || dy > (r[3] & 0x7ff))
+				continue;
+			memcpy(&s, vram + r[0] + ((r[13] & 0x7ff) + y) * (r[4] & 0xffff) + 2 * ((r[13] >> 16) + x), 2);
+			memcpy(&d, to, 2);
+			/* the most significant bit of each byte is the left pixel */
+			p = r[5 + (dy >> 2 & 1)] >> (8 * (dy & 3) + 7 - (dx & 7)) & 1 ? r[8] : r[7];
+			for (k = 0; k < 16; k++)
+				out |= (rop >> ((p >> k & 1) << 2 | (s >> k & 1) << 1 | (d >> k & 1)) & 1) << k;
+			memcpy(to, &out, 2);
+		}
+}
+
 int model_run(unsigned char *vram, unsigned dest, const unsigned *cmd, unsigned n)
 {
 	unsigned pos = 0, i;
@@ -97,6 +120,11 @@ int model_run(unsigned char *vram, unsigned dest, const unsigned *cmd, unsigned 
 	while (pos < n) {
 		unsigned r = PKT_REG(cmd[pos]), len = PKT_LEN(cmd[pos]);
 
+		if (r == BLT_SRC_BASE && len == BLT_REGS) {
+			blit(vram, cmd + pos + 1);
+			pos += len + 1;
+			continue;
+		}
 		for (i = 1; i <= len; i++, r += 4) {
 			R(r) = cmd[pos + i];
 			if (r == TY01_Y12) {

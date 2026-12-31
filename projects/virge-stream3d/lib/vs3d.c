@@ -20,6 +20,7 @@ struct slot {
 	int tex;		/* handle, -1 if empty */
 	unsigned fence;		/* last frame that reads it; 0: frame being compiled */
 	unsigned long used;	/* LRU clock */
+	int pinned;		/* a surface: its only copy is here */
 };
 
 struct vs3d {
@@ -37,6 +38,8 @@ struct vs3d {
 	int slot_of[VS3D_MAX_TEXTURES];		/* -1: not in video memory */
 	struct slot slot[VS3D_TEX_SLOTS];
 	unsigned long clock;
+	struct vs3d_op op[VS3D_MAX_OPS];
+	int ops;
 	int pending[VS3D_TEX_SLOTS], pendings;	/* slots to upload for this frame */
 	int in_frame[VS3D_MAX_TEXTURES];	/* frame number of last use */
 	int frame, frame_textures, frame_limit;
@@ -173,10 +176,13 @@ static void cache_clear(struct vs3d *g)
 {
 	int i;
 
-	for (i = 0; i < VS3D_TEX_SLOTS; i++)
-		g->slot[i].tex = -1;
 	for (i = 0; i < VS3D_MAX_TEXTURES; i++)
 		g->slot_of[i] = -1;
+	for (i = 0; i < VS3D_TEX_SLOTS; i++)
+		if (g->slot[i].pinned)
+			g->slot_of[g->slot[i].tex] = i;
+		else
+			g->slot[i].tex = -1;
 }
 
 /* The data book gives texel coordinates as S12.8.11, 86Box uses S(4+s).(27-s). Draw a
@@ -421,6 +427,8 @@ static int free_slot(struct vs3d *g)
 	for (i = 0; i < VS3D_TEX_SLOTS; i++) {
 		struct slot *s = &g->slot[i];
 
+		if (s->pinned)
+			continue;
 		if (s->tex >= 0 && (!s->fence || (int)(s->fence - g->done) > 0))
 			continue;
 		if (best < 0 || (s->tex < 0 && g->slot[best].tex >= 0) ||
@@ -500,7 +508,7 @@ int vs3d_begin(struct vs3d *g)
 		return -1;
 	/* Slots of a frame that was given up: their textures may never have been uploaded. */
 	for (i = 0; i < VS3D_TEX_SLOTS; i++)
-		if (g->slot[i].tex >= 0 && !g->slot[i].fence) {
+		if (g->slot[i].tex >= 0 && !g->slot[i].fence && !g->slot[i].pinned) {
 			g->slot_of[g->slot[i].tex] = -1;
 			g->slot[i].tex = -1;
 		}
@@ -509,7 +517,7 @@ int vs3d_begin(struct vs3d *g)
 	g->cmd.height -= g->wide.hud;
 	g->cmd.left = g->wide.margin;
 	g->frame++;
-	g->frame_textures = g->pendings = 0;
+	g->frame_textures = g->pendings = g->ops = 0;
 	g->t_begin[(g->fence + 1) & 3] = now_ns();
 	return 0;
 }
@@ -518,6 +526,10 @@ static int resident(struct vs3d *g, int tex)
 {
 	int s = g->slot_of[tex];
 
+	if (!g->tex[tex] && s < 0) {
+		errno = EINVAL;
+		return fail("this surface was freed");
+	}
 	if (g->in_frame[tex] == g->frame)
 		return s;
 	if (++g->frame_textures > g->frame_limit) {
@@ -525,7 +537,7 @@ static int resident(struct vs3d *g, int tex)
 		errno = ENOSPC;
 		return -1;
 	}
-	if (s >= 0 && g->cfg.tex != VS3D_RELOAD) {
+	if (s >= 0 && (g->cfg.tex != VS3D_RELOAD || !g->tex[tex])) {
 		g->n.cache_hits++;
 	} else {
 		s = free_slot(g);
@@ -548,7 +560,61 @@ static int resident(struct vs3d *g, int tex)
 void vs3d_texture_changed(struct vs3d *g, int tex)
 {
 	/* The slot keeps the texture number, so it stays busy while a frame still reads it. */
+	if (g->tex[tex])
+		g->slot_of[tex] = -1;
+}
+
+int vs3d_surface(struct vs3d *g)
+{
+	int tex, s;
+
+	for (tex = 0; tex < g->textures && (g->tex[tex] || g->slot_of[tex] >= 0); tex++)
+		;
+	if (tex == g->textures && vs3d_texture(g, NULL) < 0)
+		return -1;
+	s = free_slot(g);
+	if (s < 0 && !release_held(g) && !wait_for(g, g->fence))
+		s = free_slot(g);
+	if (s < 0) {
+		errno = ENOSPC;
+		return fail("no free texture slot for a surface");
+	}
+	assign(g, s, tex);
+	g->slot[s].pinned = 1;
+	g->slot[s].fence = g->done ? g->done : 1;
+	g->in_frame[tex] = 0;
+	return tex;
+}
+
+void vs3d_surface_free(struct vs3d *g, int tex)
+{
+	int s = g->slot_of[tex];
+
+	if (g->tex[tex] || s < 0)
+		return;
+	g->slot[s].pinned = 0;		/* frames that use it keep it busy */
 	g->slot_of[tex] = -1;
+}
+
+int vs3d_slot(struct vs3d *g, int tex)
+{
+	int s = tex >= 0 && tex < g->textures ? resident(g, tex) : -1;
+
+	return s < 0 ? -1 : VS3D_SLOT(s);
+}
+
+int vs3d_op(struct vs3d *g, const struct vs3d_op *o)
+{
+	if (g->ops == VS3D_MAX_OPS) {
+		errno = E2BIG;
+		return fail("vs3d_op");
+	}
+	if (o->dst >= VS3D_SLOT(0) && (o->dst >= VS3D_SLOT(VS3D_TEX_SLOTS) || !g->slot[o->dst - VS3D_SLOT(0)].pinned)) {
+		errno = EINVAL;		/* the library would believe that it still has the texture */
+		return fail("vs3d_op: the destination must be a surface");
+	}
+	g->op[g->ops++] = *o;
+	return 0;
 }
 
 int vs3d_is_resident(struct vs3d *g, int tex)
@@ -619,7 +685,24 @@ static int submit(struct vs3d *g, int hold)
 		  (g->delta && !g->cfg.dma ? VS3D_SUBMIT_DELTA : 0);
 	s.pace = g->pace;
 	s.timeout_ms = TIMEOUT_MS;
+	if (g->ops) {
+		struct vs3d_relate r = { (unsigned long)g->op, g->ops };
+
+		if (call(g, VS3D_RELATE, &r)) {
+			if (errno == EINVAL)
+				fprintf(stderr, "vs3d: operation %u leaves its surface or overlaps itself\n", r.bad);
+			return fail("RELATE");
+		}
+	}
 	if (call(g, VS3D_SUBMIT, &s)) {
+		int e = errno;
+
+		if (g->ops) {		/* they belong to this frame, not to the next one */
+			struct vs3d_relate none = { 0 };
+
+			call(g, VS3D_RELATE, &none);
+			errno = e;
+		}
 		if (errno == EINVAL && s.err_code)
 			fprintf(stderr, "vs3d: command buffer rejected: reason %u at dword %u, "
 				"register %#x, value %#x, allowed %#x..%#x\n", s.err_code,
@@ -629,6 +712,7 @@ static int submit(struct vs3d *g, int hold)
 		return fail("SUBMIT");
 	}
 	g->fence = s.fence;
+	g->ops = 0;
 	for (i = 0; i < VS3D_TEX_SLOTS; i++)
 		if (g->slot[i].tex >= 0 && !g->slot[i].fence)
 			g->slot[i].fence = s.fence;

@@ -47,7 +47,14 @@
 
 #define ENGINE_FIRST 0xa000	/* 2D and 3D engine: patterns, blits, lines, triangles */
 #define ENGINE_LAST 0xb57c
+/* A blit uses BLT_SRC_BASE to BLT_DEST_XY. Most of these registers are also those of the triangles
+ * under another address (Z_BASE, DEST_BASE, ...), so a blit destroys their values. */
+#define BLT_SRC_BASE 0xa4d4	/* then DST_BASE, CLIP_L_R, CLIP_T_B, DST<<16|SRC_STRIDE, */
+#define BLT_REGS 15		/* PAT_0, PAT_1, PAT_BG, PAT_FG, SRC_BG, SRC_FG, CMD_SET, SIZE, SRC_XY, DEST_XY */
 #define BLT_CMD_SET 0xa500
+/* left to right, top to bottom, pattern of two colours, draw, 16 bits, clipping, autoexecute */
+#define BLT_CMD(rop) ((__u32)(rop) << 17 | 3u << 25 | 1u << 8 | 1u << 5 | 1u << 2 | 1u << 1 | 1u)
+#define BLT_NOP (15u << 27)
 #define  BLT_AUTOEXEC 1u		/* starts at BLT_DEST_XY instead of BLT_CMD_SET */
 #define  BLT_MONO (1u << 6)
 #define  BLT_FROM_CPU (1u << 7)

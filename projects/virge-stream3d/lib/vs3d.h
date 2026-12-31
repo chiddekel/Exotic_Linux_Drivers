@@ -90,6 +90,14 @@ int vs3d_triangle_lit(struct vs3d *g, const struct vs3d_vertex v[3], int tex);
 int vs3d_triangle_key(struct vs3d *g, const struct vs3d_vertex v[3], int tex);
 /* No texture; alpha 0 to 255: how much of the picture the colour covers. */
 int vs3d_triangle_mix(struct vs3d *g, const struct vs3d_vertex v[3], double alpha);
+/* 128x128 pixels of video memory without a copy outside it: written by vs3d_op(), used like a
+ * texture. Keeps its slot until vs3d_surface_free(). Empty after vs3d_reset() and vs3d_wide(). */
+int vs3d_surface(struct vs3d *g);
+void vs3d_surface_free(struct vs3d *g, int tex);
+/* Between begin and end. A rectangle for the 2D engine before or after all triangles of the frame,
+ * see struct vs3d_op; dst and src are VS3D_PREVIOUS, VS3D_CURRENT or vs3d_slot() of a texture. */
+int vs3d_slot(struct vs3d *g, int tex);
+int vs3d_op(struct vs3d *g, const struct vs3d_op *o);
 int vs3d_end(struct vs3d *g);
 /* After changing the pixels of a texture; not between vs3d_begin() and vs3d_end(). */
 void vs3d_texture_changed(struct vs3d *g, int tex);

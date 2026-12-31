@@ -25,7 +25,8 @@
 #define RING_BYTES 0x10000
 #define RING_DW (RING_BYTES / 4)
 #define REFILL_DW 4096			/* at most 16 KiB per refill, with interrupt */
-#define PROLOGUE_DW 11
+#define PROLOGUE_DW 14
+#define MAX_FRAME_BYTES (VS3D_MAX_CMD_BYTES + 4 * (PROLOGUE_DW + VS3D_MAX_OPS * VS3D_OP_DW))
 #define WATCHDOG (2 * HZ)
 
 static bool test_stall;
@@ -48,8 +49,11 @@ MODULE_PARM_DESC(no_irq, "do not use the interrupt; a timer replaces it");
 enum { F_FREE, F_FILLING, F_HELD, F_READY, F_ACTIVE };
 
 struct frame {
-	u32 *cmd;		/* driver prologue, then the validated copy */
+	u32 *cmd;		/* blits, driver prologue, the validated copy, blits */
 	u32 n, pos;
+	u32 head, tail;		/* where the copy begins and ends */
+	struct vs3d_op op[VS3D_MAX_OPS];
+	u32 ops;
 	u32 fence, flags, pace;
 	int state;
 	u32 after_flip;		/* guest: number of the flip that must be on the screen first */
@@ -84,6 +88,9 @@ struct vs3d {
 	/* Wide mode: how the picture in each buffer moves while it is on the screen. */
 	struct vs3d_wide wide;
 	struct vs3d_motion motion[2], next_motion;
+	struct vs3d_op next_op[VS3D_MAX_OPS];
+	u32 next_ops, next_after;	/* all; of them, after the triangles */
+	u64 next_textures;
 	u32 motion_from[2];	/* number of its first retrace; counts from the flip */
 	u32 view_for;		/* the view of this retrace is written */
 	/* Guest flips are numbered: ordered by the program, written to the card when the frame before
@@ -234,7 +241,7 @@ static ktime_t timer_period(struct vs3d *d)
 		return ktime_set(0, 25 * NSEC_PER_MSEC);
 	if (f && (f->flags & VS3D_SUBMIT_DMA) && f->pos < f->n)
 		return ktime_set(0, NSEC_PER_MSEC);
-	if (f && d->guest)	/* a frame may end with a blit, for which no interrupt comes */
+	if (f && (d->guest || f->tail < f->n))	/* a frame may end with a blit, for which no interrupt comes */
 		return ktime_set(0, NSEC_PER_MSEC);
 	if (f && (f->flags & VS3D_SUBMIT_IRQ))
 		return ktime_set(0, 10 * NSEC_PER_MSEC);
@@ -348,10 +355,25 @@ static void stop_clock(struct vs3d *d)
 	d->flip_at = 0;
 }
 
+static u32 *put_ops(struct vs3d *d, struct frame *f, u32 *p, u32 flags)
+{
+	u32 i;
+
+	for (i = 0; i < f->ops; i++)
+		if ((f->op[i].flags & VS3D_OP_AFTER) == flags)
+			p = vs3d_op_write(p, &f->op[i], buf_offset[d->front], buf_offset[!d->front], pitch(d));
+	return p;
+}
+
+/* Only now it is known which buffer is the frame before. */
 static void start(struct vs3d *d, struct frame *f)
 {
-	u32 back = !d->front, *p = f->cmd;
+	u32 back = !d->front, *p = put_ops(d, f, f->cmd, 0);
 
+	/* The blits left other values in the registers of the triangles, and autoexecute on. */
+	*p++ = PKT(BLT_CMD_SET, 2);
+	*p++ = BLT_NOP;
+	*p++ = 0;
 	*p++ = PKT(Z_BASE, 6);
 	*p++ = 0;
 	*p++ = buf_offset[back];
@@ -363,8 +385,9 @@ static void start(struct vs3d *d, struct frame *f)
 	*p++ = CMD_NOP;
 	*p++ = 0;
 	*p++ = 0;
+	put_ops(d, f, f->cmd + f->tail, VS3D_OP_AFTER);
 	f->state = F_ACTIVE;
-	f->pos = d->guest ? PROLOGUE_DW : 0;	/* a guest sets everything itself */
+	f->pos = d->guest ? f->head : 0;	/* a guest sets everything itself */
 	f->given = false;
 	d->active = f;
 	d->buf_fence[back] = f->fence;
@@ -391,9 +414,9 @@ static void refill(struct vs3d *d, struct frame *f)
 	u64 t = now_ns();
 	u32 rd = rd32(d, CDMA_READ) >> 2, pos;
 
-	if (f->pos && rd == d->ring.wr)
+	if (f->pos && f->pos != f->tail && rd == d->ring.wr)
 		d->stats.ring_empty++;
-	pos = vs3d_ring_fill(&d->ring, rd, f->cmd, f->pos, f->n,
+	pos = vs3d_ring_fill(&d->ring, rd, f->cmd, f->pos, f->pos < f->tail ? f->tail : f->n,
 			   d->have_irq ? REFILL_DW : RING_DW);	/* the timer comes too seldom */
 	if (pos != f->pos) {
 		f->pos = pos;
@@ -464,8 +487,17 @@ static void kick(struct vs3d *d, int by)
 				return;		/* its buffer is still on the screen */
 			start(d, f);
 		}
-		if ((f->flags & VS3D_SUBMIT_DMA) && f->pos < f->n)
+		if ((f->flags & VS3D_SUBMIT_DMA) && f->pos < f->n) {
+			/* 86Box 6.0 starts a blit while other threads still draw the triangles before
+			 * it, and a real card was not tested: the last blits wait for the engine. */
+			if (f->pos == f->tail) {
+				if ((d->enables & EN_CDD) && rd32(d, CDMA_READ) >> 2 == d->ring.wr)
+					set_enables(d, EN_3DD);
+				if (!engine_quiet(d) || !engine_quiet(d))
+					return;
+			}
 			refill(d, f);
+		}
 		if (!f->given)
 			return;
 		if ((d->enables & EN_CDD) && rd32(d, CDMA_READ) >> 2 == d->ring.wr)
@@ -503,14 +535,14 @@ static void engine_reset(struct vs3d *d, const char *why)
 		"%s: reset. fence %u, %u of %u dwords given, ring read %#x write %#x, status %#x\n",
 		why, f ? f->fence : 0, f ? f->pos : 0, f ? f->n : 0,
 		rd32(d, CDMA_READ), d->ring.wr << 2, rd32(d, SUBSYS));
-	if (f && f->pos > PROLOGUE_DW) {
+	if (f && f->pos) {
 		const u32 *c = f->cmd;
 		u32 p = 0;
 
 		while (p + PKT_LEN(c[p]) + 1 < f->pos)
 			p += PKT_LEN(c[p]) + 1;
-		dev_err(&d->pdev->dev, "last packet: dword %u, register %#x, %u values, first %#x\n",
-			p - PROLOGUE_DW, PKT_REG(c[p]), PKT_LEN(c[p]), c[p + 1]);
+		dev_err(&d->pdev->dev, "last packet: dword %d, register %#x, %u values, first %#x\n",
+			p - f->head, PKT_REG(c[p]), PKT_LEN(c[p]), c[p + 1]);
 	}
 	stop_clock(d);
 	set_enables(d, 0);
@@ -715,6 +747,12 @@ static void wait_retrace(void)
 		cond_resched();
 }
 
+static void forget_ops(struct vs3d *d)
+{
+	d->next_ops = d->next_after = 0;
+	d->next_textures = 0;
+}
+
 static int do_submit(struct vs3d *d, struct vs3d_submit *s)
 {
 	u64 t = now_ns(), t0;
@@ -788,10 +826,14 @@ static int do_submit(struct vs3d *d, struct vs3d_submit *s)
 	f = d->frame[0].state == F_FREE ? &d->frame[0] : &d->frame[1];
 	if (f->state != F_FREE)
 		return -ETIMEDOUT;
-	if (copy_from_user(f->cmd + PROLOGUE_DW, (void __user *)(unsigned long)s->cmds, s->bytes))
+	/* Paced frames end with the interrupt of the last triangle, which would be too early. */
+	if (d->next_after && !(s->flags & VS3D_SUBMIT_DMA))
+		return -EINVAL;
+	f->head = PROLOGUE_DW + (d->next_ops - d->next_after) * VS3D_OP_DW;
+	if (copy_from_user(f->cmd + f->head, (void __user *)(unsigned long)s->cmds, s->bytes))
 		return -EFAULT;
-	if (d->guest ? vs3d_validate_guest(f->cmd + PROLOGUE_DW, n, &c) :
-		       vs3d_validate(f->cmd + PROLOGUE_DW, n, &c)) {
+	if (d->guest ? vs3d_validate_guest(f->cmd + f->head, n, &c) :
+		       vs3d_validate(f->cmd + f->head, n, &c)) {
 		s->err_code = c.code;
 		s->err_dword = c.dword;
 		s->err_reg = c.reg;
@@ -816,9 +858,13 @@ static int do_submit(struct vs3d *d, struct vs3d_submit *s)
 	f->after_flip = d->guest_ordered;
 	if (s->flags & VS3D_SUBMIT_CLOCK)
 		start_clock(d);
-	f->n = n + PROLOGUE_DW;
+	f->tail = f->head + n;
+	f->n = f->tail + d->next_after * VS3D_OP_DW;
 	f->pos = 0;
-	f->textures = c.textures;
+	f->textures = c.textures | d->next_textures;
+	f->ops = d->next_ops;
+	memcpy(f->op, d->next_op, d->next_ops * sizeof(f->op[0]));
+	forget_ops(d);
 	d->stats.cmd_bytes += s->bytes;
 	h = &d->hist[f->fence & 7];
 	memset(h, 0, sizeof(*h));
@@ -1052,6 +1098,31 @@ static int do_motion(struct vs3d *d, const struct vs3d_motion *m)
 	return ret;
 }
 
+static int do_relate(struct vs3d *d, struct vs3d_relate *r)
+{
+	u32 i;
+
+	r->bad = 0;
+	if (!d->mode_set || d->guest)
+		return -ENXIO;
+	forget_ops(d);
+	if (r->n > VS3D_MAX_OPS)
+		return -E2BIG;
+	if (copy_from_user(d->next_op, (void __user *)(unsigned long)r->ops, r->n * sizeof(d->next_op[0])))
+		return -EFAULT;
+	for (i = 0; i < r->n; i++) {
+		if (vs3d_op_check(&d->next_op[i], VS3D_WIDTH + 2 * d->wide.margin,
+				  VS3D_HEIGHT - d->wide.hud, &d->next_textures)) {
+			forget_ops(d);
+			r->bad = i;
+			return -EINVAL;
+		}
+		d->next_after += d->next_op[i].flags & VS3D_OP_AFTER;
+	}
+	d->next_ops = r->n;
+	return 0;
+}
+
 /* The lines at the bottom. They are in no picture that moves: at address 0, where the CRTC goes
  * on after the line compare, or in both buffers, under the primary stream only. */
 static int do_hud(struct vs3d *d, const struct vs3d_hud *h)
@@ -1102,6 +1173,7 @@ static int do_set_mode(struct vs3d *d, const struct vs3d_guest *guest, const str
 		d->wide = *wide;
 	memset(d->motion, 0, sizeof(d->motion));
 	memset(&d->next_motion, 0, sizeof(d->next_motion));
+	forget_ops(d);
 	d->pal_given = d->pal_with_order = d->pal_with_write = d->pal_known = false;
 	d->buf_fence[0] = d->buf_fence[1] = 0;
 	if (!guest)
@@ -1146,6 +1218,7 @@ static long vs3d_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 		struct vs3d_wide wide;
 		struct vs3d_motion motion;
 		struct vs3d_hud hud;
+		struct vs3d_relate relate;
 		u32 value;
 	} a;
 	int ret;
@@ -1192,6 +1265,9 @@ static long vs3d_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 	case VS3D_MOTION:
 		ret = do_motion(d, &a.motion);
 		break;
+	case VS3D_RELATE:
+		ret = do_relate(d, &a.relate);
+		break;
 	case VS3D_HUD:
 		ret = do_hud(d, &a.hud);
 		break;
@@ -1232,9 +1308,10 @@ static long vs3d_ioctl(struct file *file, unsigned cmd, unsigned long arg)
 	}
 	mutex_unlock(&d->ioctl);
 out:
-	/* A rejected SUBMIT also reports why, a failed one the fence that is lost. */
+	/* A rejected SUBMIT or RELATE also reports why, a failed one the fence that is lost. */
 	if ((_IOC_DIR(cmd) & _IOC_READ) &&
-	    (!ret || (cmd == VS3D_SUBMIT && (ret == -EINVAL || ret == -EIO))) &&
+	    (!ret || (cmd == VS3D_SUBMIT && (ret == -EINVAL || ret == -EIO)) ||
+	     (cmd == VS3D_RELATE && ret == -EINVAL)) &&
 	    copy_to_user(up, &a, _IOC_SIZE(cmd)))
 		return -EFAULT;
 	return ret;
@@ -1248,8 +1325,8 @@ static int vs3d_open(struct inode *inode, struct file *file)
 	mutex_lock(&d->ioctl);
 	if (d->opened)
 		ret = -EBUSY;
-	else if (!(d->frame[0].cmd = vmalloc(VS3D_MAX_CMD_BYTES + 4 * PROLOGUE_DW)) ||
-		 !(d->frame[1].cmd = vmalloc(VS3D_MAX_CMD_BYTES + 4 * PROLOGUE_DW))) {
+	else if (!(d->frame[0].cmd = vmalloc(MAX_FRAME_BYTES)) ||
+		 !(d->frame[1].cmd = vmalloc(MAX_FRAME_BYTES))) {
 		vfree(d->frame[0].cmd);
 		d->frame[0].cmd = NULL;
 		ret = -ENOMEM;

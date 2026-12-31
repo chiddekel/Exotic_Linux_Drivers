@@ -22,10 +22,49 @@ int card_open(const char *name, int flags, ...)
 	return open("/dev/null", flags);
 }
 
+static struct vs3d_op op[VS3D_MAX_OPS];
+static unsigned ops;
+
+static void run_ops(unsigned flags)
+{
+	unsigned p[VS3D_OP_DW], i;
+
+	for (i = 0; i < ops; i++)
+		if ((op[i].flags & VS3D_OP_AFTER) == flags) {
+			vs3d_op_write(p, &op[i], buffer[front], buffer[!front], VS3D_PITCH);
+			model_run(card_vram, 0, p, VS3D_OP_DW);
+		}
+}
+
+static int relate(struct vs3d_relate *r)
+{
+	__u64 textures;
+	unsigned i;
+
+	ops = 0;
+	memcpy(op, (const void *)(unsigned long)r->ops, r->n * sizeof(op[0]));
+	for (i = 0; i < r->n; i++)
+		if (vs3d_op_check(&op[i], VS3D_WIDTH, VS3D_HEIGHT, &textures)) {
+			r->bad = i;
+			card_rejected++;
+			errno = EINVAL;
+			return -1;
+		}
+	ops = r->n;
+	return 0;
+}
+
 static int submit(struct vs3d_submit *s)
 {
 	const unsigned *cmd = (const unsigned *)(unsigned long)s->cmds;
 	struct vs3d_check c;
+	unsigned i;
+
+	for (i = 0; i < ops && !(s->flags & VS3D_SUBMIT_DMA); i++)
+		if (op[i].flags & VS3D_OP_AFTER) {
+			errno = EINVAL;
+			return -1;
+		}
 
 	if (vs3d_validate(cmd, s->bytes / 4, &c)) {
 		s->err_code = c.code, s->err_dword = c.dword, s->err_reg = c.reg;
@@ -34,7 +73,10 @@ static int submit(struct vs3d_submit *s)
 		errno = EINVAL;
 		return -1;
 	}
+	run_ops(0);
 	model_run(card_vram, buffer[!front], cmd, s->bytes / 4);
+	run_ops(VS3D_OP_AFTER);
+	ops = 0;
 	front = !front;
 	s->fence = ++fence;
 	card_frames++;
@@ -56,6 +98,8 @@ int card_ioctl(int fd, unsigned long cmd, ...)
 		return 0;
 	case VS3D_SUBMIT:
 		return submit(arg);
+	case VS3D_RELATE:
+		return relate(arg);
 	case VS3D_UPLOAD: {
 		struct vs3d_upload *u = arg;
 

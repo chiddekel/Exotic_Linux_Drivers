@@ -7,16 +7,18 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-potok build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potok build/gameprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
-.PHONY: FORCE check layers guest dosbox dosemu tombraider in-guest-env emulator-dir triangle fbtest streamtest widetest potoktest walktest autotest soak clean
+.PHONY: FORCE check layers guest dosbox dosemu tombraider in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
 
-check: layers build/potok build/host build/world build/view build/ptk build/level01.v3d
+check: layers build/potok build/relate build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
 	./build/potok build/potok
+	./build/relate ALL+clock 60 2>/dev/null
+	./build/relate BASE 60 2>/dev/null
 	./build/world build/level01.v3d
 	./build/view build/level01.v3d 2 1200
 	./build/ptk build/scene.ptk
@@ -34,6 +36,10 @@ build/card.o: lib/vs3d.c $(HDR)
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -Dopen=card_open -Dioctl=card_ioctl -c -o $@ lib/vs3d.c
 build/potok: tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -no-pie -o $@ tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c -lm
+
+# The same test runs in the guest with the driver, as vs3d-relatetest.
+build/relate: tests/relate.c tests/card.c tests/model.c build/card.o lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tests/relate.c tests/card.c tests/model.c build/card.o lib/setup.c lib/config.c driver/vs3d_core.c -lm
 
 build/host: tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
@@ -116,6 +122,8 @@ build/vs3d-potok: demos/potok.c engine/ptk.c $(LIB) $(HDR)
 	$(GCC) -o $@ demos/potok.c engine/ptk.c $(LIB) -lm -lrt
 build/vs3d-widetest: tests/wide.c demos/scene.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/wide.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-relatetest: tests/relate.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/relate.c $(LIB) -lm -lrt
 build/gameprobe: bench/gameprobe.c
 	$(GCC) -o $@ bench/gameprobe.c -lrt
 build/vs3d-restore: tools/restore.c $(HDR)
@@ -140,6 +148,8 @@ tombraider: guest emulator-dir
 	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/tombraider.sh build/tombraider/
 	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/tombraider "sh ./tombraider.sh"
 
+relatetest: guest emulator-dir
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-relatetest ALL+clock 200 && ./vs3d-relatetest BASE 5"
 widetest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-widetest"
 	$(VIRGE_EMULATOR_DIR)/run-test.sh --slow 32 build "./vs3d-widetest"

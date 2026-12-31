@@ -22,6 +22,13 @@ int vs3d_validate(const __u32 *cmd, __u32 n, struct vs3d_check *c);
  * picture in image packets, because the engine waits for ever for a missing dword. */
 int vs3d_validate_guest(const __u32 *cmd, __u32 n, struct vs3d_check *c);
 
+/* An operation of VS3D_RELATE for buffers of width x lines pixels: 0 if it stays inside its
+ * surfaces. *textures gets the slots that it uses. */
+int vs3d_op_check(const struct vs3d_op *o, __u32 width, __u32 lines, __u64 *textures);
+#define VS3D_OP_DW (1 + BLT_REGS)
+/* Writes its packet, VS3D_OP_DW dwords; the bases are those of the two buffers. */
+__u32 *vs3d_op_write(__u32 *p, const struct vs3d_op *o, __u32 shown, __u32 drawn, __u32 pitch);
+
 /* What the scanout must do to show a buffer moved by pan and enlarged by zoom (1/256 pixel).
  * With the Streams Processor, two hardware counters pick the source pixels: the horizontal one
  * is tested before it is changed, the vertical one after. */

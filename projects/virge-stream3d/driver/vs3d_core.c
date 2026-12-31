@@ -203,6 +203,60 @@ __u32 vs3d_ring_fill(struct vs3d_ring *r, __u32 rd, const __u32 *cmd, __u32 pos,
 	return pos;
 }
 
+static int op_inside(__u32 surface, __u32 x, __u32 y, const struct vs3d_op *o, __u32 width, __u32 lines,
+		     __u64 *textures)
+{
+	if (surface >= VS3D_SLOT(0) && surface < VS3D_SLOT(VS3D_TEX_SLOTS)) {
+		*textures |= 1ull << (surface - VS3D_SLOT(0));
+		width = lines = 1 << VS3D_TEX_LOG2;
+	} else if (surface != VS3D_PREVIOUS && surface != VS3D_CURRENT) {
+		return 0;
+	}
+	return x + o->w <= width && y + o->h <= lines;
+}
+
+int vs3d_op_check(const struct vs3d_op *o, __u32 width, __u32 lines, __u64 *textures)
+{
+	if ((o->flags & ~VS3D_OP_AFTER) || !o->w || !o->h || o->dst == VS3D_PREVIOUS ||
+	    ((o->fg | o->bg) >> 16) ||
+	    !op_inside(o->dst, o->dx, o->dy, o, width, lines, textures) ||
+	    !op_inside(o->src, o->sx, o->sy, o, width, lines, textures))
+		return -1;
+	/* The order of the pixels must not matter. */
+	if (o->src == o->dst && (o->sx != o->dx || o->sy != o->dy) &&
+	    o->sx < o->dx + o->w && o->dx < o->sx + o->w && o->sy < o->dy + o->h && o->dy < o->sy + o->h)
+		return -1;
+	return 0;
+}
+
+static __u32 op_base(__u32 surface, __u32 shown, __u32 drawn)
+{
+	return surface == VS3D_PREVIOUS ? shown : surface == VS3D_CURRENT ? drawn :
+	       VS3D_TEX_BASE + (surface - VS3D_SLOT(0)) * VS3D_TEX_BYTES;
+}
+
+__u32 *vs3d_op_write(__u32 *p, const struct vs3d_op *o, __u32 shown, __u32 drawn, __u32 pitch)
+{
+	*p++ = PKT(BLT_SRC_BASE, BLT_REGS);
+	*p++ = op_base(o->src, shown, drawn);
+	*p++ = op_base(o->dst, shown, drawn);
+	*p++ = (__u32)o->dx << 16 | (o->dx + o->w - 1);
+	*p++ = (__u32)o->dy << 16 | (o->dy + o->h - 1);
+	*p++ = (o->dst < VS3D_SLOT(0) ? pitch : 2 << VS3D_TEX_LOG2) << 16 |
+	       (o->src < VS3D_SLOT(0) ? pitch : 2 << VS3D_TEX_LOG2);
+	*p++ = o->pattern[0];
+	*p++ = o->pattern[1];
+	*p++ = o->bg;
+	*p++ = o->fg;
+	*p++ = 0;
+	*p++ = 0;
+	*p++ = BLT_CMD(o->rop);
+	*p++ = (__u32)(o->w - 1) << 16 | o->h;
+	*p++ = (__u32)o->sx << 16 | o->sy;
+	*p++ = (__u32)o->dx << 16 | o->dy;
+	return p;
+}
+
 int vs3d_wide_check(const struct vs3d_wide *w)
 {
 	return w->margin > VS3D_MAX_MARGIN || (w->margin & 3) || w->hud > VS3D_MAX_HUD ||
