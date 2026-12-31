@@ -1,0 +1,17 @@
+keep=16 one=188 two=52
+0 cold=1 one=5 out=25 return=15 cycle=41
+1 cold=2 one=11 out=19 return=19 cycle=40
+2 cold=2 one=11 out=19 return=19 cycle=40
+3 cold=1 one=15 out=15 return=15 cycle=31
+4 cold=2 one=11 out=19 return=19 cycle=40
+5 cold=1 one=15 out=15 return=15 cycle=31
+6 cold=2 one=15 out=15 return=25 cycle=42
+7 cold=2 one=11 out=19 return=19 cycle=40
+8 cold=2 one=11 out=19 return=19 cycle=40
+9 cold=2 one=15 out=15 return=25 cycle=42
+A cold=1 one=15 out=15 return=15 cycle=31
+B cold=2 one=11 out=19 return=19 cycle=40
+C cold=1 one=15 out=15 return=15 cycle=31
+D cold=2 one=11 out=19 return=19 cycle=40
+E cold=2 one=11 out=19 return=19 cycle=40
+F cold=1 one=5 out=25 return=15 cycle=41
