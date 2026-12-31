@@ -7,7 +7,7 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-picturetest build/vs3d-potok build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-picturetest build/vs3d-relatebench build/vs3d-potok build/gameprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
@@ -138,6 +138,8 @@ build/vs3d-potoktest: tests/potok.c engine/phd.c $(POTOK) $(LIB) $(HDR)
 	$(GCC) -o $@ tests/potok.c engine/phd.c $(POTOK) $(LIB) -lm -lrt
 build/vs3d-planstest: tests/plans.c potok/relation.c $(LIB) $(HDR)
 	$(GCC) -Wno-unused-function -I$(OLD) -o $@ tests/plans.c potok/relation.c $(LIB) -lm -lrt
+build/vs3d-relatebench: bench/relate.c $(POTOK) $(LIB) $(HDR)
+	$(GCC) -o $@ bench/relate.c $(POTOK) $(LIB) -lm -lrt
 build/vs3d-picturetest: tests/picture.c potok/picture.c $(HDR)
 	$(GCC) -o $@ tests/picture.c potok/picture.c -lrt
 build/vs3d-relatetest: tests/relate.c $(LIB) $(HDR)

@@ -88,6 +88,9 @@ model PCI transfer cost or fill rate.
 | Path | Content | License |
 |---|---|---|
 | `driver/` | `vs3d.ko` for kernel 3.2: ring, frame queue, validation, mode set, reset | GPL-2.0 |
+| `potok/` | what games see, and its executors | MIT |
+| `potok/relation.*`, `tools/relcompile.c`, `bench/relate.c`, `tests/plans.c` | relation compiler from the Potok prototypes, its tests and measurement | GPL-2.0-only |
+| `potok/picture.*` | finished pictures of DOS games | GPL-2.0-or-later |
 | `lib/` | `libvs3d`: triangle setup, texture cache, frames | MIT |
 | `engine/` | visibility, streaming from disk, drawing; the world file format | MIT |
 | `tools/compile.c` | offline world compiler | MIT |
@@ -95,6 +98,8 @@ model PCI transfer cost or fill rate.
 | `dosbox/` | patch and ViRGE device for DOSBox 0.74 | GPL-2.0-or-later |
 | `research/148/` | experiments behind the moved pictures; `PAPER.md` is the summary (Polish) | MIT |
 | `docs/registers.md` | registers, sources, differences between data book and emulator | |
+| `docs/relations.md` | laws between forms: plans, measurement, what came from the prototypes | |
+| `docs/games.md` | DOS games and Tomb Raider | |
 | `docs/errors.md` | messages, ioctl errors, next steps | |
 | `docs/real-hardware.md` | checklist for the first run on a card | |
 
@@ -220,7 +225,8 @@ With `options.same`, a transition without changes is not carried out. It is off 
 games here change every picture.
 
 The relation compiler (`potok/relation.c`, from Potok 0.9 to 0.27) finds the fewest raster operations
-for a law. `./build/relcompile 0x6a6a` shows a plan; `--check` verifies all 65,536 laws in 25 s.
+for a law. `./build/relcompile 0x6a6a` shows a plan; `--check` verifies all 65,536 laws. Numbers and
+limits: `docs/relations.md`.
 
 ## Engine and world compiler
 
@@ -358,7 +364,7 @@ Primary chip programming manuals and their revision-specific register definition
 
 ## License and affiliation
 
-This is a proposed subproject of [Exotic_Linux_Drivers](https://github.com/chiddekel/Exotic_Linux_Drivers). The kernel module is GPL-2.0, everything else MIT; each file names its license.
+This is a proposed subproject of [Exotic_Linux_Drivers](https://github.com/chiddekel/Exotic_Linux_Drivers). Each file names its license: the kernel module, the relation compiler and the DOSEMU and DOSBox parts are GPL, most of the rest is MIT. `potok/virge.c` is MIT but needs the relation compiler, so programs built with it are GPL-2.0-only as a whole.
 
 Independent research project; not affiliated with S3 Graphics, Sony, Naughty Dog or the Crash Bandicoot franchise. No proprietary game assets are required.
 

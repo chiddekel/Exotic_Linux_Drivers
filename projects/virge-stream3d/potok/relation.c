@@ -168,7 +168,7 @@ int relation_bank(int from, int to, struct relation_step step[2])
 void relation_compile(unsigned law, int before, int bank, struct relation_plan *p)
 {
 	struct search q;
-	int cost, h;
+	int most, cost, h;
 
 	memset(p, 0, sizeof(*p));
 	memset(&q, 0, sizeof(q));
@@ -185,28 +185,33 @@ void relation_compile(unsigned law, int before, int bank, struct relation_plan *
 	walk(&q, 0, 1);
 	if (!bank)
 		return;
-	/* A bank costs its preparation, so what it already holds comes first. */
+	/* A bank that holds nothing never makes a possible law shorter: relcompile --check proves it
+	 * with bank 2, which searches nevertheless. */
+	if (before == REL_UNKNOWN && p->steps && bank != 2)
+		return;
+	/* Short plans first: the work grows fast with the length. */
 	q.sources = 4;
-	for (cost = 0; cost <= 2; cost++)
-		for (h = 1; h < 15; h++) {
-			struct relation_step step[2];
-			struct relation_plan save = *p;
-			int best = p->steps ? p->steps : REL_MAX_STEPS + 1;
+	for (most = 1; most < (p->steps ? p->steps : REL_MAX_STEPS + 1); most++)
+		for (cost = 0; cost <= 2 && cost < most; cost++)
+			for (h = 1; h < 15; h++) {
+				struct relation_step step[2];
+				struct relation_plan save = *p;
 
-			if (relation_bank(before, h, step) != cost || best <= cost + 1)
-				continue;
-			memset(p->step, 0, sizeof(p->step));
-			memcpy(p->step, step, cost * sizeof(step[0]));
-			q.prepared = cost;
-			q.source[REL_C] = widen(h);
-			q.best = best - cost;
-			p->steps = 0;
-			walk(&q, 0, 1);
-			if (p->steps)
-				p->after = h;
-			else
+				if (relation_bank(before, h, step) != cost)
+					continue;
+				memset(p->step, 0, sizeof(p->step));
+				memcpy(p->step, step, cost * sizeof(step[0]));
+				q.prepared = cost;
+				q.source[REL_C] = widen(h);
+				q.best = most - cost + 1;
+				p->steps = 0;
+				walk(&q, 0, 1);
+				if (p->steps) {
+					p->after = h;
+					return;
+				}
 				*p = save;
-		}
+			}
 }
 
 int relation_verify(const struct relation_plan *p)

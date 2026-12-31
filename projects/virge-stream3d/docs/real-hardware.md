@@ -25,6 +25,8 @@ modprobe svgalib && insmod ./vs3d.ko && dmesg | tail -3
 ./vs3d-test --quick .               # must end with fail=0 before any timing counts
 ./vs3d-widetest                     # moved pictures, register delta; look at the monitor
 ./vs3d-potok --pace 4 scene.ptk     # a body that moves to the left
+./vs3d-relatetest && ./vs3d-planstest   # blits and triangles in one stream: only seen in 86Box
+./vs3d-relatebench 200              # are blits really faster than C? See docs/relations.md
 ./vs3d-bench --config BASE --out card.json
 ./vs3d-bench --config +1 --out card.json
 ./vs3d-bench --config +3 --out card.json

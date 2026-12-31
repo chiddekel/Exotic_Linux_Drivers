@@ -64,7 +64,7 @@ static void check_laws(unsigned from, struct sum *s)
 		struct relation_plan p[3];
 
 		for (i = 0; i < 3; i++) {
-			relation_compile(law, bank[i], i > 0, &p[i]);
+			relation_compile(law, bank[i], i == 1 ? 2 : i > 0, &p[i]);
 			s->bad += (i || p[i].steps) && relation_verify(&p[i]);
 			s->total[i] += p[i].steps;
 			s->max[i] = p[i].steps > (int)s->max[i] ? (unsigned)p[i].steps : s->max[i];

@@ -28,7 +28,7 @@ struct relation_plan {
 
 /* 0 to 2 steps that change the bank. Returns their number. */
 int relation_bank(int from, int to, struct relation_step step[2]);
-/* The fewest steps, with a bank that holds `before`. bank 0: only without it; 7936 laws are not
+/* May need 0.2 s on a Pentium for the worst laws: keep the plan. The fewest steps, with a bank that holds `before`. bank 0: only without it; 7936 laws are not
  * possible then and get 0 steps. */
 void relation_compile(unsigned law, int before, int bank, struct relation_plan *p);
 /* 0 if the plan computes its law whatever X and an unknown bank held. Shares nothing with the search. */

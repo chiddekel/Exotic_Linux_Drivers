@@ -33,9 +33,16 @@ struct pending {
 	unsigned char code;
 	struct potok_relation r;	/* for the pattern */
 };
+/* The search for a plan is slow on a Pentium, and programs use few laws. */
+enum { PLANS = 64 };
+struct known {
+	int bank;		/* 1 + the argument of relation_compile(), 0: free */
+	struct relation_plan p;
+};
 struct card {
 	struct vs3d *g;
 	struct bank bank[BANKS];
+	struct known known[PLANS];
 	unsigned clock;
 	struct pending step[STEPS];
 	int steps;		/* not yet in a transition that was committed */
@@ -131,19 +138,30 @@ static struct bank *find_bank(struct card *c, int a, int b, int make)
 	return k;
 }
 
+static const struct relation_plan *plan(struct card *c, unsigned law, int before, int bank)
+{
+	struct known *k = &c->known[(law * 31 + (law >> 8) + before * 7 + bank) % PLANS];
+
+	if (k->bank != 1 + bank || k->p.law != law || k->p.before != before) {
+		relation_compile(law, before, bank, &k->p);
+		k->bank = 1 + bank;
+	}
+	return &k->p;
+}
+
 static int relate(void *x, int f, const struct potok_relation *r)
 {
 	struct card *c = x;
 	struct bank *k = find_bank(c, r->a, r->b, 0);
-	struct relation_plan p;
+	const struct relation_plan *p;
 	int i, in[5], bank = 0;
 
-	relation_compile(r->law, k ? k->holds : REL_UNKNOWN, r->a >= 0 && r->b >= 0, &p);
-	for (i = 0; i < p.steps; i++)
-		bank |= p.step[i].dst == REL_C || p.step[i].src == REL_C;
+	p = plan(c, r->law, k ? k->holds : REL_UNKNOWN, r->a >= 0 && r->b >= 0);
+	for (i = 0; i < p->steps; i++)
+		bank |= p->step[i].dst == REL_C || p->step[i].src == REL_C;
 	if (bank && !k && !(k = find_bank(c, r->a, r->b, 1)))
-		relation_compile(r->law, REL_UNKNOWN, bank = 0, &p);	/* no room for it */
-	if (relation_verify(&p) || c->steps + p.steps > STEPS)
+		p = plan(c, r->law, REL_UNKNOWN, bank = 0);	/* no room for it */
+	if (relation_verify(p) || c->steps + p->steps > STEPS)
 		return -1;
 	/* An input that the law does not use can be anything; the result itself always exists. */
 	in[REL_A] = r->a < 0 ? f : r->a;
@@ -151,17 +169,17 @@ static int relate(void *x, int f, const struct potok_relation *r)
 	in[REL_D] = r->d < 0 ? f : r->d;
 	in[REL_C] = bank ? k->surface : f;
 	in[REL_X] = f;
-	for (i = 0; i < p.steps; i++) {
+	for (i = 0; i < p->steps; i++) {
 		struct pending *s = &c->step[c->steps++];
 
-		s->dst = in[p.step[i].dst];
-		s->src = in[p.step[i].src];
-		s->code = p.step[i].code;
+		s->dst = in[p->step[i].dst];
+		s->src = in[p->step[i].src];
+		s->code = p->step[i].code;
 		s->r = *r;
 	}
 	banks_forget(c, f);
 	if (bank) {
-		k->holds = p.after;
+		k->holds = p->after;
 		k->used = ++c->clock;
 	}
 	return 0;
