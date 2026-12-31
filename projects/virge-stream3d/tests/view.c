@@ -11,26 +11,31 @@
 #include "../demos/game.h"
 #include "model.h"
 
-struct vs3d { int x; };
-
-static struct vs3d card;
+typedef struct vs3d_vertex vertex;	/* the same members as struct potok_point */
+static struct potok *potok;
 static unsigned dw[VS3D_MAX_CMD_BYTES / 4];
 static struct vs3d_cmdbuf cmd;
 static unsigned char vram[VS3D_VRAM_BYTES];
 static int textures, passed, failed, margin;
 
 /* All textures look the same: a pattern that shows each displacement. */
-int vs3d_texture(struct vs3d *g, const unsigned short *p) { (void)g; (void)p; return textures++; }
-void vs3d_texture_changed(struct vs3d *g, int t) { (void)g; (void)t; }
-int vs3d_is_resident(struct vs3d *g, int t) { (void)g; (void)t; return 1; }
-int vs3d_hint(struct vs3d *g, const int *t, int n) { (void)g; (void)t; (void)n; return 0; }
-int vs3d_triangle(struct vs3d *g, const struct vs3d_vertex v[3], int t)
+static void *opened(const struct potok_options *o) { (void)o; return &cmd; }
+static void closed(void *x) { (void)x; }
+static int begin(void *x) { (void)x; return 0; }
+static int form(void *x, const unsigned short *p) { (void)x, (void)p; return textures++; }
+static void changed(void *x, int f) { (void)x, (void)f; }
+static int ready(void *x, int f) { (void)x, (void)f; return 1; }
+static int expect(void *x, const int *f, int n) { (void)x, (void)f, (void)n; return 0; }
+static int links(void *x, const struct potok_link *l, int n)
 {
-	(void)g;
-	vs3d_emit(&cmd, v, t < 0 ? 0 : VS3D_TEX_BASE);
+	(void)x;
+	for (; n--; l++)
+		vs3d_emit(&cmd, (const vertex *)l->p, l->form < 0 ? 0 : VS3D_TEX_BASE);
 	return cmd.overflow ? -1 : 0;
 }
-int vs3d_triangle_lit(struct vs3d *g, const struct vs3d_vertex v[3], int t) { return vs3d_triangle(g, v, t); }
+static const struct potok_executor model = { .name = "model", .open = opened, .close = closed, .form = form,
+	.changed = changed, .ready = ready, .expect = expect, .begin = begin, .links = links, .commit = begin };
+const struct potok_executor potok_virge = { .name = "none" }, potok_cpu = { .name = "none" };
 
 static void result(int ok, const char *what)
 {
@@ -38,14 +43,14 @@ static void result(int ok, const char *what)
 	ok ? passed++ : failed++;
 }
 
-static double draw(struct vs3d_world *w, const struct vs3d_camera *cam, unsigned buffer)
+static double draw(struct world *w, const struct world_camera *cam, unsigned buffer)
 {
 	model_pitch = 640 + 4 * margin;
 	vs3d_cmdbuf_init(&cmd, dw, sizeof(dw) / 4, 20);
 	cmd.width += 2 * margin;
 	cmd.left = margin;
 	memset(vram + buffer, 0, 240 * model_pitch);
-	if (vs3d_stream_tick(w, cam) || vs3d_draw_visible(w, NULL, 0))
+	if (world_tick(w, cam) || potok_begin(potok) || world_draw(w, NULL, 0) || potok_commit(potok))
 		exit(1);
 	model_run(vram, buffer, dw, cmd.n);
 	return cmd.pixels;
@@ -69,10 +74,10 @@ int main(int argc, char **argv)
 	static unsigned short shown[320 * 480], want[320 * 480];
 	unsigned short *tex = (unsigned short *)(vram + VS3D_TEX_BASE);
 	int every = argc > 2 ? atoi(argv[2]) : 2, steps = argc > 3 ? atoi(argv[3]) : 5400;
-	struct vs3d_world_config cfg = { .wait = 1, .margin = VS3D_MAX_MARGIN };
-	struct vs3d_world *w = argc > 1 ? vs3d_world_open(&card, argv[1], &cfg) : NULL;
+	struct world_config cfg = { .wait = 1, .margin = VS3D_MAX_MARGIN };
+	struct world *w = argc > 1 && (potok = potok_open(&model, NULL)) ? world_open(potok, argv[1], &cfg) : NULL;
 	double sum[KINDS] = { 0 }, pixels = 0, first = 0, pan_step = 0, zoom_step = 0;
-	struct vs3d_camera last;
+	struct world_camera last;
 	struct game game;
 	int i, k, f, n = 0, drawn = 0;
 
@@ -123,7 +128,7 @@ int main(int argc, char **argv)
 	printf("  drawn pixels per frame with the margins: %.2f screens\n", pixels / drawn / (320 * 240));
 	result(first / drawn / KINDS > 99.999, "a picture that does not move is shown exactly");
 	result(sum[PAN] > sum[HELD] && sum[ZOOM] > sum[PAN], "each mechanism brings the picture closer");
-	vs3d_world_close(w);
+	world_close(w);
 	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);
 	return failed != 0;
 }

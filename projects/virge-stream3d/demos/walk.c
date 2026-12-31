@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT
  * Walk through a streamed world and collect the crystals.
  *	vs3d-walk [options] level.v3d
- *	  --config NAME   data flow, see vs3d-bench --list (default ALL)
- *	  --pace N        with ALL+clock: a frame every N retraces (default 2, 30 per second)
+ *	  --on virge|cpu  what runs Potok (default virge)
+ *	  --way NAME      tests: data flow of the card, see vs3d-bench --list (default ALL+clock)
+ *	  --pace N        a frame every N retraces (default 2, 30 per second)
  *	  --move crtc|zoom  30 frames per second and less: between two of them the card moves, or
- *	                  moves and enlarges, the finished picture at each retrace (needs ALL+clock)
+ *	                  moves and enlarges, the finished picture at each retrace
  *	  --auto          play without a player, 1/20 s per frame, and check the result
  *	  --frames N      stop after N frames
  *	  --pages N       RAM cache, pages of 32 KiB (default 96)
@@ -101,57 +102,55 @@ static int down(int key)
 /* --- */
 
 /* The crystals that are left, along the top of the screen. */
-static int draw_hud(struct vs3d *g, int crystals)
+static void draw_hud(struct potok *g, int crystals)
 {
 	int i, k;
 
 	for (i = 0; i < crystals && i < 38; i++) {
 		double x = 8 + 8 * i;
-		struct vs3d_vertex v[2][3] = {
+		const struct potok_point v[2][3] = {
 			{ { x, 4, 0, 0, 160, 255, 240 }, { x + 3, 9, 0, 0, 40, 160, 150 }, { x - 3, 9, 0, 0, 90, 255, 230 } },
 			{ { x, 14, 0, 0, 20, 90, 80 }, { x - 3, 9, 0, 0, 90, 255, 230 }, { x + 3, 9, 0, 0, 40, 160, 150 } },
 		};
 
 		for (k = 0; k < 2; k++)
-			if (vs3d_triangle(g, v[k], -1))
-				return -1;
+			memcpy(potok_link(g, POTOK_COLOR, -1)->p, v[k], sizeof(v[k]));
 	}
-	return 0;
 }
 
 /* The same on lines that do not move with the picture. Drawn only when the number changes. */
 #define HUD_LINES 16
-static int draw_bar(struct vs3d *g, int crystals)
+static int draw_bar(struct potok *g, int crystals)
 {
-	static unsigned short px[HUD_LINES][VS3D_WIDTH];
+	static unsigned short px[HUD_LINES][POTOK_WIDTH];
 	int i, x, y;
 
 	for (y = 0; y < HUD_LINES; y++)
-		for (x = 0; x < VS3D_WIDTH; x++)
+		for (x = 0; x < POTOK_WIDTH; x++)
 			px[y][x] = 2 << 10 | 2 << 5 | 4;
 	for (i = 0; i < crystals && i < 38; i++)
 		for (y = 3; y <= 13; y++)
 			for (x = -3; x <= 3; x++)
 				if (5 * abs(x) + 3 * abs(y - 8) <= 15)
 					px[y][8 + 8 * i + x] = x + y < 8 ? 24 << 10 | 31 << 5 | 30 : 8 << 10 | 20 << 5 | 19;
-	return vs3d_hud(g, px[0]);
+	return potok_fixed(g, px[0]);
 }
 
-static int save_picture(struct vs3d *g, const char *path)
+static int save_picture(struct potok *g, const char *path)
 {
-	static unsigned short px[VS3D_WIDTH * VS3D_HEIGHT];
+	static unsigned short px[POTOK_WIDTH * POTOK_HEIGHT];
 	FILE *f;
 	int i;
 
-	if (vs3d_read(g, px))
+	if (potok_observe(g, px))
 		return -1;
 	f = fopen(path, "wb");
 	if (!f) {
 		perror(path);
 		return -1;
 	}
-	fprintf(f, "P6 %d %d 255\n", VS3D_WIDTH, VS3D_HEIGHT);
-	for (i = 0; i < VS3D_WIDTH * VS3D_HEIGHT; i++) {
+	fprintf(f, "P6 %d %d 255\n", POTOK_WIDTH, POTOK_HEIGHT);
+	for (i = 0; i < POTOK_WIDTH * POTOK_HEIGHT; i++) {
 		fputc((px[i] >> 10 & 31) << 3, f);
 		fputc((px[i] >> 5 & 31) << 3, f);
 		fputc((px[i] & 31) << 3, f);
@@ -169,12 +168,13 @@ static int by_value(const void *a, const void *b)
 int main(int argc, char **argv)
 {
 	static float ms[MAX_FRAMES];
-	const char *config = NULL, *move = NULL, *level = NULL, *trace = NULL, *shot = NULL;
-	struct vs3d_world_config cfg = { 0 };
-	struct vs3d_world_stats st;
-	struct vs3d_counters c;
-	struct vs3d_world *w;
-	struct vs3d *g;
+	const char *on = NULL, *move = NULL, *level = NULL, *trace = NULL, *shot = NULL;
+	struct world_config cfg = { 0 };
+	struct world_stats st;
+	struct potok_stats c;
+	struct potok_options o = { 0 };
+	struct world *w;
+	struct potok *g;
 	struct game game;
 	struct sigaction sa = { .sa_handler = on_signal };
 	int pace = 2, autoplay = 0, bar = -1, frames = MAX_FRAMES, i, bad = 0, n = 0, total;
@@ -194,8 +194,10 @@ int main(int argc, char **argv)
 			level = NULL;
 			break;
 		} else {
-			if (!strcmp(argv[i], "--config"))
-				config = value;
+			if (!strcmp(argv[i], "--on"))
+				on = value;
+			else if (!strcmp(argv[i], "--way"))
+				o.way = value;
 			else if (!strcmp(argv[i], "--move"))
 				move = value;
 			else if (!strcmp(argv[i], "--pace"))
@@ -217,12 +219,10 @@ int main(int argc, char **argv)
 			i++;
 		}
 	}
-	if (!config)
-		config = move ? "ALL+clock" : "ALL";
-	if (!level || !vs3d_config_find(config) || (move && !vs3d_config_find(config)->clock) ||
+	if (!level || !potok_find(on) ||
 	    (move && strcmp(move, "crtc") && strcmp(move, "zoom")) || frames < 1 || frames > MAX_FRAMES || cfg.disk_ms < 0 ||
-	    pace < 1 || pace > VS3D_MAX_PACE) {
-		fprintf(stderr, "usage: vs3d-walk [--config NAME] [--pace N] [--move crtc|zoom] [--auto] [--frames N] [--pages N] "
+	    pace < 1 || pace > 8) {
+		fprintf(stderr, "usage: vs3d-walk [--on virge|cpu] [--way NAME] [--pace N] [--move crtc|zoom] [--auto] [--frames N] [--pages N] "
 			"[--disk-ms N] [--trace FILE] [--shot FILE] level.v3d\n");
 		return 2;
 	}
@@ -230,20 +230,18 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	if (!autoplay && kbd_open())
 		return 1;
-	g = vs3d_open(vs3d_config_find(config));
+	o.retraces = pace;
+	if (move) {
+		o.margin = cfg.margin = POTOK_MARGIN;
+		o.fixed = HUD_LINES;
+		o.zoom = !strcmp(move, "zoom");
+	}
+	g = potok_open(potok_find(on), &o);
 	if (!g) {
 		kbd_close();
 		return 1;
 	}
-	if (move) {
-		cfg.margin = VS3D_MAX_MARGIN;
-		if (vs3d_wide(g, cfg.margin, HUD_LINES, !strcmp(move, "zoom"))) {
-			vs3d_close(g);
-			kbd_close();
-			return 1;
-		}
-	}
-	w = vs3d_world_open(g, level, &cfg);
+	w = world_open(g, level, &cfg);
 	if (w && trace && !(csv = fopen(trace, "w")))
 		perror(trace);
 	bad = !w || (trace && !csv);
@@ -253,12 +251,10 @@ int main(int argc, char **argv)
 	if (csv)
 		fprintf(csv, "frame,ms,sectors,quads,triangles,overdraw,uploads,cache_hits,plain,"
 			"texture_slots,ram_pages,loads,shown,missed\n");
-	vs3d_vsync(g, vs3d_config_find(config)->frames == 1);
-	vs3d_pace(g, pace);
-	vs3d_counters(g, &c);
+	potok_stats(g, &c);
 	start = last = now();
 	while (!bad && !quit && n < frames && game.crystals) {
-		struct vs3d_camera before = game.cam;
+		struct world_camera before = game.cam;
 		double dt = autoplay ? pace / 60. : n ? ms[n - 1] / 1000 : 0;
 
 		if (autoplay) {
@@ -272,47 +268,47 @@ int main(int argc, char **argv)
 				  (down(KEY_RIGHT) | down(KEY_D)) - (down(KEY_LEFT) | down(KEY_A)));
 		}
 		t = now();
-		bad = vs3d_stream_tick(w, &game.cam);
+		bad = world_tick(w, &game.cam);
 		tick_ms += 1000 * (now() - t);
 		if (move && !bad) {
 			double pan, zoom;
 
 			game_motion(w, &before, &game.cam, dt * 60, &pan, &zoom);
-			bad = vs3d_motion(g, 0, pan, 0, zoom) || (bar != game.crystals && draw_bar(g, game.crystals));
+			bad = potok_view(g, 0, pan, 0, zoom) || (bar != game.crystals && draw_bar(g, game.crystals));
 			bar = game.crystals;
 		}
-		bad = bad || vs3d_begin(g) ||
-		      vs3d_draw_visible(w, game.left, game.crystals) || (!move && draw_hud(g, game.crystals)) ||
-		      vs3d_end(g);
+		bad = bad || potok_begin(g) ||
+		      world_draw(w, game.left, game.crystals);
+		if (!bad && !move)
+			draw_hud(g, game.crystals);
+		bad = bad || potok_commit(g);
 		t = now();
 		ms[n] = 1000 * (t - last);
 		last = t;
-		vs3d_world_stats(w, &st);
-		vs3d_counters(g, &c);
+		world_stats(w, &st);
+		potok_stats(g, &c);
 		if (csv)
 			fprintf(csv, "%d,%.2f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u\n", n, ms[n], st.sectors, st.quads,
-				c.triangles, c.pixels / (VS3D_WIDTH * VS3D_HEIGHT), c.uploads, c.cache_hits,
-				st.plain, c.slots, st.pages, st.loads, c.shown, c.late);
+				c.links, c.area / (POTOK_WIDTH * POTOK_HEIGHT), c.loads, c.reused,
+				st.plain, c.held, st.pages, st.loads, c.shown, c.late);
 		n++;
 		loads += st.loads;
 		errors += st.errors;
 		plain += st.plain;
 		late += st.plain > 0;
-		slots = c.slots > slots ? c.slots : slots;
+		slots = c.held > slots ? c.held : slots;
 		pages = st.pages > pages ? st.pages : pages;
-		uploads += c.uploads;
-		hits += c.cache_hits;
-		pixels += c.pixels;
-		triangles += c.triangles;
-		wait_ms += c.gap_ns / 1e6;
-		upload_ms += c.upload_ns / 1e6;
-		submit_ms += c.submit_ns / 1e6;
+		uploads += c.loads;
+		hits += c.reused;
+		pixels += c.area;
+		triangles += c.links;
+		wait_ms += c.idle_ns / 1e6;
+		upload_ms += c.load_ns / 1e6;
+		submit_ms += c.give_ns / 1e6;
 		block_ms += c.wait_ns / 1e6;
 		shown += c.shown;
 		missed += c.late;
 	}
-	if (!bad)
-		bad = vs3d_finish(g);
 	if (!bad && shot && n)
 		bad = save_picture(g, shot) != 0;
 	if (csv && fclose(csv)) {
@@ -320,8 +316,8 @@ int main(int argc, char **argv)
 		bad = 1;
 	}
 	if (w)
-		vs3d_world_close(w);
-	vs3d_close(g);
+		world_close(w);
+	potok_close(g);
 	kbd_close();
 	if (n) {
 		qsort(ms, n, sizeof(ms[0]), by_value);
@@ -329,7 +325,7 @@ int main(int argc, char **argv)
 		printf("%d frames in %.1f s: %.1f per second, median %.1f ms, 95%% below %.1f ms\n", n,
 		       last - start, n / (last - start), ms[n / 2], ms[n * 95 / 100]);
 		printf("per frame: %.0f triangles, overdraw %.2f, %.1f KiB of textures sent; %.0f%% found on the card\n",
-		       triangles / n, pixels / n / (VS3D_WIDTH * VS3D_HEIGHT), 32. * uploads / n,
+		       triangles / n, pixels / n / (POTOK_WIDTH * POTOK_HEIGHT), 32. * uploads / n,
 		       uploads + hits ? 100. * hits / (uploads + hits) : 0);
 		printf("CPU per frame: %.1f ms streaming, %.1f geometry, %.1f uploads, %.1f submit, %.1f waiting\n",
 		       tick_ms / n, (1000 * (last - start) - tick_ms - upload_ms - submit_ms - block_ms) / n,

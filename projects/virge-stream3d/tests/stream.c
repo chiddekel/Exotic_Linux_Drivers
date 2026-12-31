@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include "../demos/scene.h"
+#include "../lib/vs3d.h"
 
 #define SIZE 40			/* 8 x 3 patches of 40x40 pixels, one texture each */
 #define CHECK_FRAMES 192	/* checking every third frame reaches all 512 textures */

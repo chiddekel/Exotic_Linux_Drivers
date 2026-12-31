@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Host tests of the engine: world file, visibility, streaming, drawing order, game rules.
  *	world build/level01.v3d
- * The library is replaced by one that paints the number of the texture instead of its texels. */
+ * Potok runs on an executor that paints the number of the texture instead of its texels. */
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
@@ -18,30 +18,31 @@ static int passed, failed;
 	else { failed++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } \
 } while (0)
 
-/* --- The library */
+/* --- An executor for Potok */
 
-struct vs3d { int unused; };
-static struct vs3d card;
-static const unsigned short *pixels[VS3D_MAX_TEXTURES];
-static int textures, resident[VS3D_MAX_TEXTURES], seen[VS3D_MAX_TEXTURES], distinct, sent, paint;
-static int early = 1;	/* vs3d_hint() sends textures, as in the configuration ALL+p */
+static struct potok *potok;
+static const unsigned short *pixels[POTOK_FORMS];
+static int textures, resident[POTOK_FORMS], seen[POTOK_FORMS], distinct, sent, paint;
+static int early = 1;	/* potok_expect() sends forms, as the way ALL+p */
 static unsigned char vram[VS3D_VRAM_BYTES];
 static unsigned dw[VS3D_MAX_CMD_BYTES / 4];
 static struct vs3d_cmdbuf cmd;
 static char *file;
 static long file_size;
 
-int vs3d_texture(struct vs3d *g, const unsigned short *p)
+static void *opened(const struct potok_options *o) { (void)o; return &cmd; }
+static void closed(void *x) { (void)x; }
+static int form(void *x, const unsigned short *p)
 {
-	(void)g;
+	(void)x;
 	pixels[textures] = p;
-	return textures < VS3D_MAX_TEXTURES ? textures++ : -1;
+	return textures < POTOK_FORMS ? textures++ : -1;
 }
-void vs3d_texture_changed(struct vs3d *g, int tex) { (void)g; resident[tex] = 0; }
-int vs3d_is_resident(struct vs3d *g, int tex) { (void)g; return resident[tex]; }
-int vs3d_hint(struct vs3d *g, const int *tex, int n)
+static void changed(void *x, int tex) { (void)x; resident[tex] = 0; }
+static int ready(void *x, int tex) { (void)x; return resident[tex]; }
+static int expect(void *x, const int *tex, int n)
 {
-	(void)g;
+	(void)x;
 	while (early && n--) {
 		sent++;
 		resident[tex[n]] = 1;
@@ -67,16 +68,17 @@ static int identify(const unsigned short *p)
 	return -1;
 }
 
-static int triangle(const struct vs3d_vertex v[3], int id)
+static int triangle(const struct potok_point v[3], int id)
 {
 	struct vs3d_vertex t[3];
 	int i;
 
-	memcpy(t, v, sizeof(t));
 	for (i = 0; i < 3; i++) {
 		if (!(v[i].r >= 0 && v[i].r <= 255 && v[i].g >= 0 && v[i].g <= 255 && v[i].b >= 0 &&
 		      v[i].b <= 255))
 			CHECK(0, "a colour is out of range");
+		t[i].x = v[i].x, t[i].y = v[i].y;
+		t[i].u = v[i].u, t[i].v = v[i].v;
 		t[i].r = (id >> 10 & 31) * 8 + 4;
 		t[i].g = (id >> 5 & 31) * 8 + 4;
 		t[i].b = (id & 31) * 8 + 4;
@@ -85,30 +87,41 @@ static int triangle(const struct vs3d_vertex v[3], int id)
 		vs3d_emit(&cmd, t, 0);
 	return cmd.overflow ? -1 : 0;
 }
-int vs3d_triangle(struct vs3d *g, const struct vs3d_vertex v[3], int tex)
+static int links(void *x, const struct potok_link *l, int n)
 {
-	(void)g;
-	if (tex >= 0)
-		CHECK(0, "a texture without light");
-	return triangle(v, 0);
-}
-int vs3d_triangle_lit(struct vs3d *g, const struct vs3d_vertex v[3], int tex)
-{
-	(void)g;
-	if (!seen[tex]) {
-		sent += !resident[tex];
-		resident[tex] = 1;
-		seen[tex] = paint ? identify(pixels[tex]) : 1;
-		if (seen[tex] < 0)
-			CHECK(0, "a page with unknown content is drawn");
-		distinct++;
+	int bad = 0;
+
+	(void)x;
+	for (; n--; l++) {
+		int tex = l->form;
+
+		if (l->law == POTOK_COLOR) {
+			bad |= triangle(l->p, 0);
+			continue;
+		}
+		if (l->law != POTOK_LIGHT)
+			CHECK(0, "a form without light");
+		if (!seen[tex]) {
+			sent += !resident[tex];
+			resident[tex] = 1;
+			seen[tex] = paint ? identify(pixels[tex]) : 1;
+			if (seen[tex] < 0)
+				CHECK(0, "a page with unknown content is drawn");
+			distinct++;
+		}
+		bad |= triangle(l->p, seen[tex]);
 	}
-	return triangle(v, seen[tex]);
+	return bad;
 }
+static int begin(void *x) { (void)x; return 0; }
+
+static const struct potok_executor model = { .name = "model", .open = opened, .close = closed, .form = form,
+	.changed = changed, .ready = ready, .expect = expect, .begin = begin, .links = links, .commit = begin };
+const struct potok_executor potok_virge = { .name = "none" }, potok_cpu = { .name = "none" };
 
 /* One frame into `image`: texture numbers, 0 for a plain colour, 0x8000 for nothing. */
 static unsigned short *image = (unsigned short *)(vram + VS3D_BUF0);
-static int frame(struct vs3d_world *w, const struct vs3d_camera *cam, const struct vs3d_object *o, int n)
+static int frame(struct world *w, const struct world_camera *cam, const struct world_object *o, int n)
 {
 	struct vs3d_check ck;
 	int i;
@@ -116,7 +129,7 @@ static int frame(struct vs3d_world *w, const struct vs3d_camera *cam, const stru
 	memset(seen, 0, sizeof(seen));
 	distinct = sent = 0;
 	vs3d_cmdbuf_init(&cmd, dw, sizeof(dw) / 4, 20);
-	if (vs3d_stream_tick(w, cam) || vs3d_draw_visible(w, o, n))
+	if (world_tick(w, cam) || potok_begin(potok) || world_draw(w, o, n) || potok_commit(potok))
 		return -1;
 	if (!paint)
 		return 0;
@@ -127,17 +140,20 @@ static int frame(struct vs3d_world *w, const struct vs3d_camera *cam, const stru
 	return 0;
 }
 
-static struct vs3d_world *open_world(const char *path, int pages, int disk_ms, int wait)
+static struct world *open_world(const char *path, int pages, int disk_ms, int wait)
 {
-	struct vs3d_world_config c = { .pages = pages, .disk_ms = disk_ms, .wait = wait };
+	struct world_config c = { .pages = pages, .disk_ms = disk_ms, .wait = wait };
 
 	textures = 0;
 	memset(resident, 0, sizeof(resident));
-	return vs3d_world_open(&card, path, &c);
+	if (potok)
+		potok_close(potok);
+	potok = potok_open(&model, NULL);
+	return world_open(potok, path, &c);
 }
 
 /* --- An independent answer: follow the line of sight through the grid. Returns the texture. */
-static int look(const struct vs3d_camera *cam, double px, double py, double *edge)
+static int look(const struct world_camera *cam, double px, double py, double *edge)
 {
 	double sx = (px - 160) / 200, up = (120 - py) / 200;
 	double dx = sx * cos(cam->yaw) + sin(cam->yaw), dz = cos(cam->yaw) - sx * sin(cam->yaw);
@@ -173,9 +189,9 @@ static int look(const struct vs3d_camera *cam, double px, double py, double *edg
 
 static double rnd(double lo, double hi) { return lo + (hi - lo) * (rand() / (double)RAND_MAX); }
 
-static struct vs3d_camera somewhere(void)
+static struct world_camera somewhere(void)
 {
-	struct vs3d_camera c = { 0, 1.1, 0, rnd(0, 2 * M_PI) };
+	struct world_camera c = { 0, 1.1, 0, rnd(0, 2 * M_PI) };
 	int i, near;
 
 	do {	/* a player keeps this distance from walls, too */
@@ -194,7 +210,7 @@ static void test_visibility(void)
 	int i, bad = 0, across = head()->width / V3D_SECTOR, row = (head()->sectors + 7) / 8, far = 0;
 
 	for (i = 0; i < 300000; i++) {
-		struct vs3d_camera c = somewhere();
+		struct world_camera c = somewhere();
 		int from = (int)(c.z / 8) * across + (int)(c.x / 8), to;
 		double dx = sin(c.yaw), dz = cos(c.yaw), t;
 
@@ -210,23 +226,23 @@ static void test_visibility(void)
 
 static void test_picture(const char *path)
 {
-	struct vs3d_world *w = open_world(path, 200, 0, 1);
-	struct vs3d_world_stats n;
+	struct world *w = open_world(path, 200, 0, 1);
+	struct world_stats n;
 	int i, x, y, holes = 0, wrong = 0, plain = 0, tested = 0, most = 0, over = 0;
 
 	CHECK(w, "the world does not open");
 	if (!w)
 		return;
 	for (i = 0; i < 250; i++) {
-		struct vs3d_camera c = somewhere();
+		struct world_camera c = somewhere();
 		int k;
 
 		for (k = 0; k < 7; k++)		/* until all textures are on the card */
 			if (frame(w, &c, NULL, 0))
 				CHECK(0, "frame %d fails", i);
 			else
-				over += sent > 4 || distinct > VS3D_FRAME_TEXTURES;
-		vs3d_world_stats(w, &n);
+				over += sent > 4 || distinct > POTOK_TOGETHER;
+		world_stats(w, &n);
 		most = (int)n.quads > most ? (int)n.quads : most;
 		for (y = 0; y < 240; y++)
 			for (x = 0; x < 320; x++) {
@@ -248,14 +264,14 @@ static void test_picture(const char *path)
 	CHECK(holes < 250, "%d pixels are not drawn", holes);
 	CHECK(plain < tested / 20, "too many plain pixels: %d", plain);
 	CHECK(!over, "%d frames over the limits of uploads or textures", over);
-	vs3d_world_close(w);
+	world_close(w);
 }
 
 static void test_streaming(const char *path)
 {
-	struct vs3d_world *w = open_world(path, 40, 3, 0);
-	struct vs3d_world_stats n;
-	struct vs3d_camera c;
+	struct world *w = open_world(path, 40, 3, 0);
+	struct world_stats n;
+	struct world_camera c;
 	unsigned loads = 0, evictions = 0, plain = 0, last = 1;
 	struct game s;
 	int i, bad = 0;
@@ -270,7 +286,7 @@ static void test_streaming(const char *path)
 	for (i = 0; i < 3000; i++) {
 		game_auto(&s, 0.05);
 		bad += frame(w, &s.cam, s.left, s.crystals) != 0;
-		vs3d_world_stats(w, &n);
+		world_stats(w, &n);
 		loads += n.loads;
 		evictions += n.evictions;
 		plain += n.plain > 0;
@@ -280,19 +296,19 @@ static void test_streaming(const char *path)
 	for (i = 0; i < 1000 && last; i++) {
 		usleep(1000);
 		bad += frame(w, &s.cam, NULL, 0) != 0;
-		vs3d_world_stats(w, &n);
+		world_stats(w, &n);
 		last = n.plain;
 	}
 	paint = 1;
 	printf("streaming: %u loads, %u evictions, %u frames with a plain colour\n", loads, evictions, plain);
 	CHECK(!bad && loads > 100 && evictions > 50 && plain, "streaming with 40 pages");
 	CHECK(!last, "the textures never arrive");
-	vs3d_world_close(w);
+	world_close(w);
 }
 
 static void test_game(const char *path)
 {
-	struct vs3d_world *w = open_world(path, 96, 0, 1);
+	struct world *w = open_world(path, 96, 0, 1);
 	struct game s;
 	int i, inside = 0;
 
@@ -311,7 +327,7 @@ static void test_game(const char *path)
 		inside += is_wall(s.cam.x / V3D_CELL, s.cam.z / V3D_CELL);
 	}
 	CHECK(!inside, "the player is inside a wall");
-	vs3d_world_close(w);
+	world_close(w);
 }
 
 static void save(const char *path, const char *data, long size)
@@ -330,9 +346,9 @@ static void test_damage(const char *path)
 	char *copy = malloc(file_size), name[512];
 	struct v3d_header *h = (void *)copy;
 	long small = table()[0].pixels.offset + V3D_PAGE;
-	struct vs3d_world_stats n;
-	struct vs3d_world *w;
-	struct vs3d_camera c;
+	struct world_stats n;
+	struct world *w;
+	struct world_camera c;
 	int i, k, opened = 0, out = dup(2);
 
 	snprintf(name, sizeof(name), "%s.damaged", path);
@@ -360,9 +376,9 @@ static void test_damage(const char *path)
 	w = open_world(name, 40, 0, 1);
 	CHECK(w && !frame(w, &c, NULL, 0) && !frame(w, &c, NULL, 0), "a damaged texture stops the program");
 	if (w) {
-		vs3d_world_stats(w, &n);
+		world_stats(w, &n);
 		CHECK(n.errors == 2 && n.plain, "%u errors, %u plain", n.errors, n.plain);
-		vs3d_world_close(w);
+		world_close(w);
 	}
 
 	/* wrong values with correct checksums; textures past the first are missing to save time */
@@ -398,7 +414,7 @@ static void test_damage(const char *path)
 			c = somewhere();
 			frame(w, &c, NULL, 0);
 		}
-		vs3d_world_close(w);
+		world_close(w);
 	}
 	paint = 1;
 	fflush(stderr);
@@ -412,8 +428,8 @@ static void test_damage(const char *path)
 /* Without early uploads, textures of sides that face away must not block the visible ones. */
 static void test_upload_limit(const char *path)
 {
-	struct vs3d_world *w = open_world(path, 0, 0, 1);
-	struct vs3d_world_stats n = { 0 };
+	struct world *w = open_world(path, 0, 0, 1);
+	struct world_stats n = { 0 };
 	struct game s;
 	int i, bad = 0;
 
@@ -424,11 +440,11 @@ static void test_upload_limit(const char *path)
 	game_start(&s, w);
 	for (i = 0; i < 20; i++) {
 		bad += frame(w, &s.cam, NULL, 0) != 0 || sent > 4;
-		vs3d_world_stats(w, &n);
+		world_stats(w, &n);
 	}
 	early = paint = 1;
 	CHECK(!bad && n.textured && !n.plain, "%u sides stay plain at the start", n.plain);
-	vs3d_world_close(w);
+	world_close(w);
 }
 
 int main(int argc, char **argv)

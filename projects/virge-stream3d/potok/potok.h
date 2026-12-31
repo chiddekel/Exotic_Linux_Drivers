@@ -24,6 +24,8 @@
 #define POTOK_SIDE 128		/* of a form */
 
 #define POTOK_FORMS 512
+#define POTOK_TOGETHER 24	/* forms in one transition, if the options do not say more */
+#define POTOK_MARGIN 32		/* columns at most, see the options */
 
 /* What a derived form is: every bit of it depends on the same bit of the pattern P and of up to three
  * other forms. bit (P << 3 | A << 2 | B << 1 | D) of `law` is the result. */
@@ -58,16 +60,26 @@ struct potok_link {
 
 struct potok_options {		/* 0: the default */
 	int retraces;		/* a new state every so many retraces, 1 */
-	int forms;		/* in one transition at most, 24 */
+	int forms;		/* in one transition at most, POTOK_TOGETHER */
+	int same;		/* 1: a transition with the links and forms of the last one is not carried
+				 * out and takes no time, so the program needs its own clock */
+	/* For potok_view(); a machine that cannot do it refuses to open. */
+	int margin;		/* the state has so many more columns on both sides */
+	int zoom;		/* 1: the view can also be larger */
+	int fixed;		/* the lowest lines show potok_fixed() and do not move */
+	const char *way;	/* tests: the name of one of several ways that the executor has */
 	const char *screen;	/* for an executor without its own screen: a frame buffer */
 };
 
 struct potok_stats {		/* since the last call */
 	unsigned steps, links, loads;	/* loads: forms that had to be carried to the executor */
 	unsigned relations, kept_up;	/* computed; and those that had not changed */
+	unsigned same;			/* transitions that changed nothing, see the options */
+	unsigned reused, held;		/* forms used without carrying them; that the executor holds now */
 	unsigned shown, late;
 	double area;		/* pixels of all links */
 	double load_ns, give_ns, wait_ns;
+	double idle_ns;			/* executor without work between two transitions */
 };
 
 struct potok_executor {
@@ -80,6 +92,10 @@ struct potok_executor {
 	int (*relate)(void *x, int form, const struct potok_relation *r);
 	int (*keep)(void *x);
 	void (*forget)(void *x, int kept);
+	int (*ready)(void *x, int form);
+	int (*expect)(void *x, const int *form, int n);
+	int (*view)(void *x, double pan, double pan_step, double zoom, double zoom_step);
+	int (*fixed)(void *x, const unsigned short *pixels);
 	int (*begin)(void *x);
 	int (*links)(void *x, const struct potok_link *l, int n);
 	int (*commit)(void *x);
@@ -98,6 +114,15 @@ void potok_close(struct potok *p);
  * or before the first link of this transition that uses them. */
 int potok_form(struct potok *p, const unsigned short *pixels);
 void potok_changed(struct potok *p, int form);
+/* 1: links can use the form without carrying it to the executor first. */
+int potok_ready(struct potok *p, int form);
+/* Forms of the next transitions, between two of them: a hint, the executor may carry them now. */
+int potok_expect(struct potok *p, const int *form, int n);
+
+/* How the next state is shown until another one follows: pixels to the right, and columns less, at
+ * its first retrace, and the change with every retrace after it. Needs a margin in the options. */
+int potok_view(struct potok *p, double pan, double pan_step, double zoom, double zoom_step);
+int potok_fixed(struct potok *p, const unsigned short *pixels);	/* 320 x `fixed`, ZRGB1555 */
 
 /* A form that follows from others, without pixels of the caller. potok_relate() says how, before
  * potok_begin(); it is computed there, only if the relation or one of its forms has changed. In

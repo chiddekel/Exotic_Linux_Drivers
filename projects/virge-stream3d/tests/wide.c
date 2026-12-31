@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../demos/scene.h"
+#include "../lib/vs3d.h"
 #include "../driver/vs3d_regs.h"
 
 #define PIXELS (VS3D_WIDTH * VS3D_HEIGHT)

@@ -12,7 +12,7 @@
 #include "engine.h"
 
 #define NEAR 0.1
-#define FOCAL VS3D_FOCAL
+#define FOCAL WORLD_FOCAL
 #define CELLS (V3D_SECTOR * V3D_SECTOR)
 #define SECTOR_UNITS (V3D_SECTOR * V3D_CELL)
 #define MAX_SECTORS (V3D_MAX_CELLS * V3D_MAX_CELLS / CELLS)
@@ -31,9 +31,9 @@ struct page {
 	unsigned used;		/* tick that wanted it last */
 };
 
-struct vs3d_world {
-	struct vs3d *g;
-	struct vs3d_world_config cfg;
+struct world {
+	struct potok *g;
+	struct world_config cfg;
 	int fd;
 	struct v3d_header head;
 	char *dir, *low;		/* tables, and all simple meshes */
@@ -44,15 +44,16 @@ struct vs3d_world {
 	int across, down;		/* sectors */
 	unsigned low_at[MAX_SECTORS];
 
-	struct vs3d_camera cam;
+	struct world_camera cam;
 	double sin, cos;
 	int at;				/* sector of the camera */
 	int order[MAX_SECTORS];		/* all sectors, near to far from there */
 	char next[MAX_SECTORS];		/* visible from there or from a sector beside it */
 	int view[MAX_SECTORS], views;	/* visible sectors, near to far */
 	int uploads;			/* textures sent for this frame */
+	unsigned sent[POTOK_FORMS];	/* tick in which a link made it necessary */
 	int have[MAX_ASSETS];		/* page that this frame may use, or -1 */
-	struct vs3d_world_stats n;
+	struct world_stats n;
 
 	/* Shared with the loader. The loader never touches a page that the last tick wanted. */
 	pthread_t loader;
@@ -61,7 +62,7 @@ struct vs3d_world {
 	int stop;
 	unsigned tick;
 	struct page *page;
-	int want[VS3D_MAX_TEXTURES], wants;
+	int want[POTOK_FORMS], wants;
 	unsigned wanted[MAX_ASSETS];	/* tick */
 	short page_of[MAX_ASSETS];	/* -1: not in memory, -2: unreadable */
 	unsigned loads, evictions, errors;
@@ -87,7 +88,7 @@ static int read_at(int fd, void *data, unsigned n, unsigned offset)
 	return 0;
 }
 
-static const struct v3d_asset *asset_of(const struct vs3d_world *w, int a)
+static const struct v3d_asset *asset_of(const struct world *w, int a)
 {
 	return a < w->head.sectors ? &w->sector[a].full : &w->texture[a - w->head.sectors].pixels;
 }
@@ -111,13 +112,13 @@ static int mesh_ok(const struct v3d_mesh *m, unsigned size, const struct v3d_sec
 	return 1;
 }
 
-static int read_asset(const struct vs3d_world *w, int sector, const struct v3d_asset *a, void *data)
+static int read_asset(const struct world *w, int sector, const struct v3d_asset *a, void *data)
 {
 	return !read_at(w->fd, data, a->size, a->offset) && v3d_hash(data, a->size) == a->hash &&
 	       (sector < 0 || mesh_ok(data, a->size, &w->sector[sector]));
 }
 
-static const char *read_tables(struct vs3d_world *w)
+static const char *read_tables(struct world *w)
 {
 	struct v3d_header *h = &w->head;
 	struct stat st;
@@ -157,10 +158,10 @@ static const char *read_tables(struct vs3d_world *w)
 		if (!w->cell[i * h->width] || !w->cell[i * h->width + h->width - 1])
 			return "the border is open";
 	for (i = 0; i < h->objects; i++)
-		if (vs3d_world_wall(w, w->object[i].x / (V3D_CELL * V3D_UNIT),
+		if (world_wall(w, w->object[i].x / (V3D_CELL * V3D_UNIT),
 				    w->object[i].z / (V3D_CELL * V3D_UNIT)))
 			return "an object is inside a wall";
-	if (vs3d_world_wall(w, h->start_x / (V3D_CELL * V3D_UNIT), h->start_z / (V3D_CELL * V3D_UNIT)))
+	if (world_wall(w, h->start_x / (V3D_CELL * V3D_UNIT), h->start_z / (V3D_CELL * V3D_UNIT)))
 		return "the start is inside a wall";
 	for (i = 0; i < h->sectors; i++) {
 		const struct v3d_sector *s = &w->sector[i];
@@ -195,7 +196,7 @@ static const char *read_tables(struct vs3d_world *w)
 /* --- RAM cache */
 
 /* With the lock held. Loads one wanted asset; returns 0 if there is nothing to do. */
-static int load_one(struct vs3d_world *w)
+static int load_one(struct world *w)
 {
 	struct page *p, *best = NULL;
 	int i, a = -1, ok;
@@ -244,7 +245,7 @@ static int load_one(struct vs3d_world *w)
 
 static void *loader(void *arg)
 {
-	struct vs3d_world *w = arg;
+	struct world *w = arg;
 
 	pthread_mutex_lock(&w->lock);
 	while (!w->stop)
@@ -254,10 +255,10 @@ static void *loader(void *arg)
 	return NULL;
 }
 
-struct vs3d_world *vs3d_world_open(struct vs3d *g, const char *path,
-				   const struct vs3d_world_config *cfg)
+struct world *world_open(struct potok *g, const char *path,
+				   const struct world_config *cfg)
 {
-	struct vs3d_world *w = calloc(1, sizeof(*w));
+	struct world *w = calloc(1, sizeof(*w));
 	const char *problem;
 	int i;
 
@@ -274,7 +275,7 @@ struct vs3d_world *vs3d_world_open(struct vs3d *g, const char *path,
 		w->cfg.detail = 2;
 	w->fd = open(path, O_RDONLY | O_CLOEXEC);
 	problem = w->fd < 0 ? strerror(errno) : read_tables(w);
-	if (!problem && (w->cfg.pages < 1 || w->cfg.pages > VS3D_MAX_TEXTURES))
+	if (!problem && (w->cfg.pages < 1 || w->cfg.pages > POTOK_FORMS))
 		problem = "the RAM cache must have 1 to 512 pages";
 	if (!problem && !(w->page = calloc(w->cfg.pages, sizeof(*w->page))))
 		problem = "out of memory";
@@ -282,7 +283,7 @@ struct vs3d_world *vs3d_world_open(struct vs3d *g, const char *path,
 		w->page[i].data = calloc(1, V3D_PAGE);
 		if (!w->page[i].data)
 			problem = "out of memory";
-		else if ((w->page[i].tex = vs3d_texture(g, w->page[i].data->texels)) < 0)
+		else if ((w->page[i].tex = potok_form(g, w->page[i].data->texels)) < 0)
 			problem = "too many textures";
 	}
 	w->at = -1;
@@ -292,15 +293,15 @@ struct vs3d_world *vs3d_world_open(struct vs3d *g, const char *path,
 	if (!problem && !w->cfg.wait && pthread_create(&w->loader, NULL, loader, w))
 		problem = "cannot start the loader thread";
 	if (problem) {
-		fprintf(stderr, "vs3d: %s: %s\n", path, problem);
+		fprintf(stderr, "world: %s: %s\n", path, problem);
 		w->cfg.wait = 1;	/* no thread to stop */
-		vs3d_world_close(w);
+		world_close(w);
 		return NULL;
 	}
 	return w;
 }
 
-void vs3d_world_close(struct vs3d_world *w)
+void world_close(struct world *w)
 {
 	int i;
 
@@ -324,7 +325,7 @@ void vs3d_world_close(struct vs3d_world *w)
 /* --- What is visible, what to load */
 
 /* 0: a circle on the floor is outside of the view. */
-static int in_view(const struct vs3d_world *w, double x, double z, double radius)
+static int in_view(const struct world *w, double x, double z, double radius)
 {
 	double dx = x - w->cam.x, dz = z - w->cam.z;
 	double side = fabs(dx * w->cos - dz * w->sin), ahead = dx * w->sin + dz * w->cos;
@@ -333,17 +334,17 @@ static int in_view(const struct vs3d_world *w, double x, double z, double radius
 	return ahead > -radius && side - ahead * slope < radius * sqrt(1 + slope * slope);
 }
 
-static int distance(const struct vs3d_world *w, int s, int from)
+static int distance(const struct world *w, int s, int from)
 {
 	return abs(s % w->across - from % w->across) + abs(s / w->across - from / w->across);
 }
 
-static int sees(const struct vs3d_world *w, int from, int s)
+static int sees(const struct world *w, int from, int s)
 {
 	return w->pvs[from * ((w->head.sectors + 7) / 8) + s / 8] >> s % 8 & 1;
 }
 
-static void enter_sector(struct vs3d_world *w, int at)
+static void enter_sector(struct world *w, int at)
 {
 	int d, s, i, n = 0;
 
@@ -358,7 +359,7 @@ static void enter_sector(struct vs3d_world *w, int at)
 			w->next[s] |= sees(w, at, w->order[i]) && sees(w, w->order[i], s);
 }
 
-static void want(struct vs3d_world *w, int asset)
+static void want(struct world *w, int asset)
 {
 	if (w->wanted[asset] == w->tick || w->wants == w->cfg.pages)
 		return;
@@ -366,7 +367,7 @@ static void want(struct vs3d_world *w, int asset)
 	w->want[w->wants++] = asset;
 }
 
-static void want_sector(struct vs3d_world *w, int s, int detail)
+static void want_sector(struct world *w, int s, int detail)
 {
 	int i;
 
@@ -376,13 +377,13 @@ static void want_sector(struct vs3d_world *w, int s, int detail)
 		want(w, w->head.sectors + w->sector[s].tex[i]);
 }
 
-int vs3d_stream_tick(struct vs3d_world *w, const struct vs3d_camera *cam)
+int world_tick(struct world *w, const struct world_camera *cam)
 {
 	int cx = floor(cam->x / V3D_CELL), cz = floor(cam->z / V3D_CELL);
-	int at, pass, i, hint[VS3D_FRAME_TEXTURES], hints = 0;
+	int at, pass, i, hint[POTOK_TOGETHER], hints = 0;
 
-	if (vs3d_world_wall(w, cx, cz)) {
-		fprintf(stderr, "vs3d: the camera is inside a wall\n");
+	if (world_wall(w, cx, cz)) {
+		fprintf(stderr, "world: the camera is inside a wall\n");
 		errno = EINVAL;
 		return -1;
 	}
@@ -426,7 +427,7 @@ int vs3d_stream_tick(struct vs3d_world *w, const struct vs3d_camera *cam)
 		if (p->state != READY || p->used != w->tick)
 			continue;
 		if (p->fresh)
-			vs3d_texture_changed(w->g, p->tex);
+			potok_changed(w->g, p->tex);
 		p->fresh = 0;
 		w->have[p->asset] = i;
 	}
@@ -442,17 +443,17 @@ int vs3d_stream_tick(struct vs3d_world *w, const struct vs3d_camera *cam)
 		const struct v3d_sector *v = &w->sector[w->view[i]];
 		int k, p;
 
-		for (k = 0; k < v->textures && hints < w->cfg.uploads && hints < VS3D_FRAME_TEXTURES; k++) {
+		for (k = 0; k < v->textures && hints < w->cfg.uploads && hints < POTOK_TOGETHER; k++) {
 			p = w->have[w->head.sectors + v->tex[k]];
-			if (p >= 0 && !vs3d_is_resident(w->g, w->page[p].tex))
+			if (p >= 0 && !potok_ready(w->g, w->page[p].tex))
 				hint[hints++] = w->page[p].tex;
 		}
 	}
 	w->uploads = 0;
-	if (vs3d_hint(w->g, hint, hints))
+	if (potok_expect(w->g, hint, hints))
 		return -1;
 	for (i = 0; i < hints; i++)
-		w->uploads += vs3d_is_resident(w->g, hint[i]);
+		w->uploads += potok_ready(w->g, hint[i]);
 	return 0;
 }
 
@@ -462,10 +463,11 @@ int vs3d_stream_tick(struct vs3d_world *w, const struct vs3d_camera *cam)
 
 struct point { double x, y, z, u, v, r, g, b; };
 
-static int polygon(struct vs3d_world *w, const struct point *in, int count, int tex)
+/* Returns the number of links. */
+static int polygon(struct world *w, const struct point *in, int count, int tex)
 {
 	struct point p[5], q[4];
-	struct vs3d_vertex v[5], t[3];
+	struct potok_point v[5];
 	int i, n = 0, out[5] = { 0 }, side = 160 + w->cfg.margin;
 
 	for (i = 0; i < count; i++) {
@@ -509,22 +511,22 @@ static int polygon(struct vs3d_world *w, const struct point *in, int count, int 
 	}
 	w->n.quads++;
 	for (i = 1; i + 1 < n; i++) {
-		t[0] = v[0];
-		t[1] = v[i];
-		t[2] = v[i + 1];
-		if (tex >= 0 ? vs3d_triangle_lit(w->g, t, tex) : vs3d_triangle(w->g, t, -1))
-			return -1;
+		struct potok_link *l = potok_link(w->g, tex >= 0 ? POTOK_LIGHT : POTOK_COLOR, tex);
+
+		l->p[0] = v[0];
+		l->p[1] = v[i];
+		l->p[2] = v[i + 1];
 	}
-	return 0;
+	return n > 2 ? n - 2 : 0;
 }
 
-static int faces_camera(const struct vs3d_world *w, const struct point *p, double nx, double ny,
+static int faces_camera(const struct world *w, const struct point *p, double nx, double ny,
 			double nz)
 {
 	return nx * (w->cam.x - p->x) + ny * (w->cam.y - p->y) + nz * (w->cam.z - p->z) > 0;
 }
 
-static int draw_quad(struct vs3d_world *w, const struct v3d_quad *q, int tex,
+static int draw_quad(struct world *w, const struct v3d_quad *q, int tex,
 		     const struct v3d_texture *t)
 {
 	struct point p[4];
@@ -545,7 +547,7 @@ static int draw_quad(struct vs3d_world *w, const struct v3d_quad *q, int tex,
 	return polygon(w, p, 4, tex);
 }
 
-static int draw_object(struct vs3d_world *w, const struct vs3d_object *o)
+static void draw_object(struct world *w, const struct world_object *o)
 {
 	double s = sin(o->turn), c = cos(o->turn);
 	int side, k;
@@ -575,24 +577,22 @@ static int draw_object(struct vs3d_world *w, const struct vs3d_object *o)
 			p[k].g = o->g * shade;
 			p[k].b = o->b * shade;
 		}
-		if (polygon(w, p, 3, -1))
-			return -1;
+		polygon(w, p, 3, -1);
 	}
-	return 0;
 }
 
-static int draw_cell(struct vs3d_world *w, int s, int c, const struct v3d_mesh *m, int *tex,
-		     const struct vs3d_object *o, int objects)
+static void draw_cell(struct world *w, int s, int c, const struct v3d_mesh *m, int *tex,
+		     const struct world_object *o, int objects)
 {
 	const struct v3d_sector *sector = &w->sector[s];
 	int x = s % w->across * V3D_SECTOR + c % V3D_SECTOR;
 	int z = s / w->across * V3D_SECTOR + c / V3D_SECTOR, i;
 
 	if (!in_view(w, (x + 0.5) * V3D_CELL, (z + 0.5) * V3D_CELL, V3D_CELL * 0.71))
-		return 0;
+		return;
 	for (i = m->first[c]; i < m->first[c + 1]; i++) {
 		const struct v3d_quad *q = &m->quad[i];
-		int t = tex[q->tex], send = t >= 0 && !vs3d_is_resident(w->g, t);
+		int t = tex[q->tex], links, send = t >= 0 && w->sent[t] != w->tick && !potok_ready(w->g, t);
 
 		if (send && w->uploads >= w->cfg.uploads) {
 			t = tex[q->tex] = -1;	/* in a later frame */
@@ -600,22 +600,22 @@ static int draw_cell(struct vs3d_world *w, int s, int c, const struct v3d_mesh *
 			w->n.plain++;
 			send = 0;
 		}
-		if (draw_quad(w, q, t, &w->texture[sector->tex[q->tex]]))
-			return -1;
+		links = draw_quad(w, q, t, &w->texture[sector->tex[q->tex]]);
 		/* A side that faces away sends nothing and must not use up the limit. */
-		w->uploads += send && vs3d_is_resident(w->g, t);
+		if (send && links) {
+			w->sent[t] = w->tick;
+			w->uploads++;
+		}
 	}
 	for (i = 0; i < objects; i++)
-		if (floor(o[i].x / V3D_CELL) == x && floor(o[i].z / V3D_CELL) == z &&
-		    draw_object(w, &o[i]))
-			return -1;
-	return 0;
+		if (floor(o[i].x / V3D_CELL) == x && floor(o[i].z / V3D_CELL) == z )
+			draw_object(w, &o[i]);
 }
 
-int vs3d_draw_visible(struct vs3d_world *w, const struct vs3d_object *o, int n)
+int world_draw(struct world *w, const struct world_object *o, int n)
 {
 	int tex[MAX_SECTORS][V3D_SECTOR_TEXTURES];
-	int used[VS3D_FRAME_TEXTURES], uses = 0, i, j, k, d, c, far;
+	int used[POTOK_TOGETHER], uses = 0, i, j, k, d, c, far;
 	int cx = floor(w->cam.x / V3D_CELL), cz = floor(w->cam.z / V3D_CELL);
 
 	w->n.textured = w->n.plain = w->n.quads = 0;
@@ -630,7 +630,7 @@ int vs3d_draw_visible(struct vs3d_world *w, const struct vs3d_object *o, int n)
 			for (j = 0; j < uses && used[j] != t; j++)
 				;
 			if (t >= 0 && j == uses) {
-				if (uses == VS3D_FRAME_TEXTURES)
+				if (uses == POTOK_TOGETHER)
 					t = -1;
 				else
 					used[uses++] = t;
@@ -650,23 +650,22 @@ int vs3d_draw_visible(struct vs3d_world *w, const struct vs3d_object *o, int n)
 		far = far / 2 + V3D_SECTOR - 1;
 		for (d = far; d >= 0 && d >= far - 2 * (V3D_SECTOR - 1); d--)
 			for (c = 0; c < CELLS; c++)
-				if (abs(x0 + c % V3D_SECTOR - cx) + abs(z0 + c / V3D_SECTOR - cz) == d &&
-				    draw_cell(w, s, c, m, tex[i], o, n))
-					return -1;
+				if (abs(x0 + c % V3D_SECTOR - cx) + abs(z0 + c / V3D_SECTOR - cz) == d)
+					draw_cell(w, s, c, m, tex[i], o, n);
 	}
 	return 0;
 }
 
-void vs3d_world_stats(struct vs3d_world *w, struct vs3d_world_stats *out)
+void world_stats(struct world *w, struct world_stats *out)
 {
 	*out = w->n;
 	w->n.loads = w->n.evictions = w->n.errors = 0;
 }
 
-const struct v3d_header *vs3d_world_header(const struct vs3d_world *w) { return &w->head; }
-const struct v3d_object *vs3d_world_objects(const struct vs3d_world *w) { return w->object; }
+const struct v3d_header *world_header(const struct world *w) { return &w->head; }
+const struct v3d_object *world_objects(const struct world *w) { return w->object; }
 
-int vs3d_world_wall(const struct vs3d_world *w, int x, int z)
+int world_wall(const struct world *w, int x, int z)
 {
 	return x < 0 || z < 0 || x >= w->head.width || z >= w->head.height ||
 	       w->cell[z * w->head.width + x];
@@ -674,14 +673,14 @@ int vs3d_world_wall(const struct vs3d_world *w, int x, int z)
 
 /* --- How far away the picture is */
 
-static double ray(const struct vs3d_world *w, double x, double z, double dx, double dz)
+static double ray(const struct world *w, double x, double z, double dx, double dz)
 {
 	int cx = floor(x / V3D_CELL), cz = floor(z / V3D_CELL);
 	double tx = dx > 0 ? ((cx + 1) * V3D_CELL - x) / dx : dx < 0 ? (cx * V3D_CELL - x) / dx : HUGE_VAL;
 	double tz = dz > 0 ? ((cz + 1) * V3D_CELL - z) / dz : dz < 0 ? (cz * V3D_CELL - z) / dz : HUGE_VAL;
 	double t = 0;
 
-	while (!vs3d_world_wall(w, cx, cz) && t < 60) {	/* outside of the map is wall */
+	while (!world_wall(w, cx, cz) && t < 60) {	/* outside of the map is wall */
 		if (tx < tz) {
 			t = tx;
 			tx += V3D_CELL / fabs(dx);
@@ -695,7 +694,7 @@ static double ray(const struct vs3d_world *w, double x, double z, double dx, dou
 	return t;
 }
 
-double vs3d_world_depth(const struct vs3d_world *w, const struct vs3d_camera *cam)
+double world_depth(const struct world *w, const struct world_camera *cam)
 {
 	double z[35], s = sin(cam->yaw), c = cos(cam->yaw);
 	int i, j, k, n = 0;

@@ -65,7 +65,7 @@ In the guest or on a real machine, as root:
 
 ```sh
 modprobe svgalib && insmod ./vs3d.ko
-./vs3d-corridor ALL medium 500
+./vs3d-corridor virge medium 500
 ./vs3d-bench --config ALL-3 --scene medium --runs 10 --out report.json
 ```
 
@@ -192,6 +192,36 @@ If assets are late, render a resident low-detail or flat-color fallback instead 
 
 The design intentionally borrows principles from console-era engines, not their proprietary code or hardware-specific implementation.
 
+## Potok: what a game sees
+
+Games and engines here never call the card. They say how the next state follows from the present
+one, and an executor does it: `potok/virge.c` with the ViRGE, `potok/cpu.c` with the processor alone
+(the reference for tests, slow). `make check` refuses a game or engine that calls the card.
+
+```
+Tomb Raider, .PTK, vs3d-walk      forms, links, one transition per picture
+        potok/potok.h             order, limits, what has not changed
+  potok/virge.c   potok/cpu.c     blits and triangles   |   C
+  lib/ + vs3d.ko                  the card
+```
+
+| Term | Meaning | On the ViRGE |
+| --- | --- | --- |
+| state | the picture, 320x240 | one of two buffers |
+| form | 128x128 colours that links use | texture slot, stays until its content changes |
+| derived form | `potok_relate()`: any bitwise law of a pattern and three forms | blits inside the video memory |
+| link | triangle, form and law (colour, form, light, holes, mix) | 3D engine |
+| kept state | `potok_keep()`, drawn again by `POTOK_RECALL` | copied by the 2D engine |
+| view | the finished state, moved or larger | scanout registers |
+| finished picture | `potok/picture.h`, for DOS games whose polygons nobody knows | DMA and one blit |
+
+`potok_commit()` fails when an executor cannot do something; it never shows a wrong picture silently.
+With `options.same`, a transition without changes is not carried out. It is off by default: the
+games here change every picture.
+
+The relation compiler (`potok/relation.c`, from Potok 0.9 to 0.27) finds the fewest raster operations
+for a law. `./build/relcompile 0x6a6a` shows a plan; `--check` verifies all 65,536 laws in 25 s.
+
 ## Engine and world compiler
 
 ```sh
@@ -204,18 +234,17 @@ Collect the crystals: arrows or WASD to walk and turn, Q and E to step aside, Es
 uploads, texture slots, RAM pages, disk reads).
 
 ```c
-struct vs3d *g = vs3d_open(vs3d_config_find("ALL"));
-struct vs3d_world *w = vs3d_world_open(g, "level01.v3d", NULL);
+struct potok *p = potok_open(&potok_virge, NULL);
+struct world *w = world_open(p, "level01.v3d", NULL);
 
 while (running) {
-    vs3d_stream_tick(w, &camera);       /* what is visible, what to load */
-    vs3d_begin(g);
-    vs3d_draw_visible(w, objects, n);
-    vs3d_end(g);                        /* also shows the frame */
+    world_tick(w, &camera);             /* what is visible, what to load */
+    potok_begin(p);
+    world_draw(w, objects, n);
+    potok_commit(p);                    /* also shows the state */
 }
-vs3d_finish(g);
-vs3d_world_close(w);
-vs3d_close(g);
+world_close(w);
+potok_close(p);
 ```
 
 **Offline** (`tools/compile.c`): a text map (`demos/level01.map`) becomes sectors of 4x4 cells. For
@@ -252,9 +281,9 @@ sends one line of numbers per frame; the driver does the rest at each retrace.
 ```
 
 ```c
-vs3d_wide(g, 32, 16, 1);            /* margins, fixed lines, enlargement */
-vs3d_hud(g, bar);                   /* the fixed lines, only when they change */
-vs3d_motion(g, 0, pan, 0, zoom);    /* before each vs3d_begin(): change per retrace */
+struct potok_options o = { .retraces = 3, .margin = 32, .fixed = 16, .zoom = 1 };
+potok_fixed(p, bar);                /* the fixed lines, only when they change */
+potok_view(p, 0, pan, 0, zoom);     /* before each potok_begin(): change per retrace */
 ```
 
 Pixels that are the same as in a newly drawn picture (`build/view`, whole level, host model):
@@ -270,7 +299,7 @@ two frames, and near things move less than they should. Off by default.
 
 ## Scenes described by their changes: .PTK
 
-`vs3d-potok` draws the scene stream of Potok 0.6 with the triangle engine: points, faces, camera
+`vs3d-potok` turns the scene stream of Potok 0.6 into links of Potok: points, faces, camera
 and colours, of which each frame sends only what is new (20 bytes for a camera step). The library
 part is `engine/ptk.h`. It sorts with a tree of planes instead of a depth buffer, so faces may cut
 each other. All 512 faces fit into a frame, but not many large faces that all cut each other.
@@ -371,5 +400,5 @@ DOSBox emulates the processor. A game uses the 3D engine only if it was made for
 ## 16 MiB of textures on a 2 MiB card
 
 `make streamtest` flies past 512 different textures (16 MiB; the card keeps 48 of them, 1.5 MiB)
-and compares pixels of every texture with the original. To watch it: `vs3d-corridor ALL 16MB 1231`.
+and compares pixels of every texture with the original. To watch it: `vs3d-corridor virge 16MB 1231`.
 One frame can use at most 24 different textures (768 KiB).

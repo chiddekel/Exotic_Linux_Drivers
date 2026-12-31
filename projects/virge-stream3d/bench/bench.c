@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../demos/scene.h"
+#include "../lib/vs3d.h"
 
 #ifndef COMMIT
 #define COMMIT "unknown"

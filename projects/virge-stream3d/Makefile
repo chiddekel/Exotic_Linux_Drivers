@@ -7,7 +7,7 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-potok build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-picturetest build/vs3d-potok build/gameprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
@@ -27,9 +27,10 @@ check: layers build/potok build/relate build/relcompile build/plans build/host b
 	python3 tools/report.py --self-test
 
 # Games and engines know Potok only, never the card.
-OVER_POTOK = engine/phd.c engine/phd.h potok/potok.c potok/potok.h potok/cpu.c potok/relation.c potok/relation.h
+OVER_POTOK = $(wildcard engine/*.[ch] dosemu/*.[ch]) potok/potok.c potok/potok.h potok/cpu.c potok/relation.c potok/relation.h potok/picture.h \
+	demos/corridor.c demos/game.c demos/game.h demos/potok.c demos/scene.c demos/scene.h demos/scene_potok.c demos/walk.c
 layers:
-	@! grep -nE 'vs3d\.h|setup\.h|vs3d_[a-z_]+ *\(' $(OVER_POTOK) || { echo "these files must use potok.h, not the card" >&2; exit 1; }
+	@! grep -nE 'vs3d(_ioctl|_regs)?\.h|setup\.h|vs3d_[a-z_]+ *\(' $(OVER_POTOK) | grep -vE 'vs3d_(out|phd)_[a-z]+ *\(' || { echo "these files must use potok.h, not the card" >&2; exit 1; }
 
 POTOK = potok/potok.c potok/virge.c potok/cpu.c potok/relation.c
 # lib/vs3d.c with the software card of tests/card.c instead of /dev/vs3d
@@ -57,17 +58,17 @@ build/host: tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c $(HDR)
 	$(CC) $(CFLAGS) $(WARN) -o $@ tests/host.c tests/model.c lib/setup.c driver/vs3d_core.c -lm
 
 ENGINE = engine/engine.c demos/game.c
-build/world: tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
+build/world: tests/world.c tests/model.c potok/potok.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
-	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/world.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/world.c tests/model.c potok/potok.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
 
-build/view: tests/view.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
+build/view: tests/view.c tests/model.c potok/potok.c $(ENGINE) lib/setup.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
-	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/view.c tests/model.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -pthread -o $@ tests/view.c tests/model.c potok/potok.c $(ENGINE) lib/setup.c driver/vs3d_core.c -lm
 
-build/ptk: tests/ptk.c tests/model.c engine/ptk.c lib/setup.c driver/vs3d_core.c $(HDR)
+build/ptk: tests/ptk.c tests/model.c potok/potok.c engine/ptk.c lib/setup.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
-	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tests/ptk.c tests/model.c engine/ptk.c lib/setup.c driver/vs3d_core.c -lm
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tests/ptk.c tests/model.c potok/potok.c engine/ptk.c lib/setup.c driver/vs3d_core.c -lm
 
 build/scancheck: tests/scancheck.c tests/model.c driver/vs3d_core.c $(HDR)
 	@mkdir -p build
@@ -112,31 +113,33 @@ dosemu:
 
 build/vs3d-triangle: demos/triangle.c $(LIB) $(HDR)
 	$(GCC) -o $@ demos/triangle.c $(LIB) -lm -lrt
-build/vs3d-corridor: demos/corridor.c demos/scene.c $(LIB) $(HDR)
-	$(GCC) -o $@ demos/corridor.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-corridor: demos/corridor.c demos/scene.c demos/scene_potok.c $(POTOK) $(LIB) $(HDR)
+	$(GCC) -o $@ demos/corridor.c demos/scene.c demos/scene_potok.c $(POTOK) $(LIB) -lm -lrt
 # Changes when the commit does, so that a report never names an old one.
 build/commit: FORCE
 	@echo '$(COMMIT)' | cmp -s - $@ || echo '$(COMMIT)' > $@
-build/vs3d-walk: demos/walk.c $(ENGINE) $(LIB) $(HDR)
-	$(GCC) -pthread -o $@ demos/walk.c $(ENGINE) $(LIB) -lm -lrt
-build/vs3d-bench: bench/bench.c demos/scene.c $(LIB) $(HDR) build/commit $(wildcard driver/*.[ch])
-	$(GCC) -DCOMMIT='"$(COMMIT)"' -o $@ bench/bench.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-walk: demos/walk.c $(ENGINE) $(POTOK) $(LIB) $(HDR)
+	$(GCC) -pthread -o $@ demos/walk.c $(ENGINE) $(POTOK) $(LIB) -lm -lrt
+build/vs3d-bench: bench/bench.c demos/scene.c bench/scene_card.c $(LIB) $(HDR) build/commit $(wildcard driver/*.[ch])
+	$(GCC) -DCOMMIT='"$(COMMIT)"' -o $@ bench/bench.c demos/scene.c bench/scene_card.c $(LIB) -lm -lrt
 build/vs3d-probe: bench/probe.c $(LIB) $(HDR)
 	$(GCC) -o $@ bench/probe.c $(LIB) -lm -lrt
-build/vs3d-test: tests/guest.c tests/model.c demos/scene.c $(LIB) $(HDR)
-	$(GCC) -pthread -o $@ tests/guest.c tests/model.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-test: tests/guest.c tests/model.c demos/scene.c bench/scene_card.c $(LIB) $(HDR)
+	$(GCC) -pthread -o $@ tests/guest.c tests/model.c demos/scene.c bench/scene_card.c $(LIB) -lm -lrt
 build/vs3d-fbtest: tests/fb.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/fb.c $(LIB) -lm -lrt
-build/vs3d-streamtest: tests/stream.c demos/scene.c $(LIB) $(HDR)
-	$(GCC) -o $@ tests/stream.c demos/scene.c $(LIB) -lm -lrt
-build/vs3d-potok: demos/potok.c engine/ptk.c $(LIB) $(HDR)
-	$(GCC) -o $@ demos/potok.c engine/ptk.c $(LIB) -lm -lrt
-build/vs3d-widetest: tests/wide.c demos/scene.c $(LIB) $(HDR)
-	$(GCC) -o $@ tests/wide.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-streamtest: tests/stream.c demos/scene.c bench/scene_card.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/stream.c demos/scene.c bench/scene_card.c $(LIB) -lm -lrt
+build/vs3d-potok: demos/potok.c engine/ptk.c $(POTOK) $(LIB) $(HDR)
+	$(GCC) -o $@ demos/potok.c engine/ptk.c $(POTOK) $(LIB) -lm -lrt
+build/vs3d-widetest: tests/wide.c demos/scene.c bench/scene_card.c $(LIB) $(HDR)
+	$(GCC) -o $@ tests/wide.c demos/scene.c bench/scene_card.c $(LIB) -lm -lrt
 build/vs3d-potoktest: tests/potok.c engine/phd.c $(POTOK) $(LIB) $(HDR)
 	$(GCC) -o $@ tests/potok.c engine/phd.c $(POTOK) $(LIB) -lm -lrt
 build/vs3d-planstest: tests/plans.c potok/relation.c $(LIB) $(HDR)
 	$(GCC) -Wno-unused-function -I$(OLD) -o $@ tests/plans.c potok/relation.c $(LIB) -lm -lrt
+build/vs3d-picturetest: tests/picture.c potok/picture.c $(HDR)
+	$(GCC) -o $@ tests/picture.c potok/picture.c -lrt
 build/vs3d-relatetest: tests/relate.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/relate.c $(LIB) -lm -lrt
 build/gameprobe: bench/gameprobe.c
@@ -151,7 +154,7 @@ emulator-dir:
 triangle: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-triangle 0 triangle.ppm"
 fbtest: guest emulator-dir
-	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "rmmod vs3d; insmod ./vs3d.ko fb=1 && ./vs3d-fbtest && ./vs3d-picturetest"
 potoktest: guest emulator-dir build/ptk
 	./build/ptk build/scene.ptk
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-potok --shot potok.ppm scene.ptk"

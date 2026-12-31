@@ -8,10 +8,10 @@
 #define TURN 2.2		/* radians per second */
 #define RADIUS 0.35		/* distance kept from walls */
 
-void game_start(struct game *s, const struct vs3d_world *w)
+void game_start(struct game *s, const struct world *w)
 {
-	const struct v3d_header *h = vs3d_world_header(w);
-	const struct v3d_object *o = vs3d_world_objects(w);
+	const struct v3d_header *h = world_header(w);
+	const struct v3d_object *o = world_objects(w);
 	int i;
 
 	memset(s, 0, sizeof(*s));
@@ -22,7 +22,7 @@ void game_start(struct game *s, const struct vs3d_world *w)
 	s->cam.yaw = h->start_angle * (2 * M_PI / 65536);
 	s->crystals = h->objects;
 	for (i = 0; i < h->objects; i++) {
-		struct vs3d_object c = { o[i].x / (double)V3D_UNIT, 0.8, o[i].z / (double)V3D_UNIT,
+		struct world_object c = { o[i].x / (double)V3D_UNIT, 0.8, o[i].z / (double)V3D_UNIT,
 					 0.25, 0, 90, 255, 230 };
 		s->left[i] = c;
 	}
@@ -33,7 +33,7 @@ static int blocked(const struct game *s, double x, double z)
 	int i;
 
 	for (i = 0; i < 4; i++)
-		if (vs3d_world_wall(s->w, floor((x + (i & 1 ? RADIUS : -RADIUS)) / V3D_CELL),
+		if (world_wall(s->w, floor((x + (i & 1 ? RADIUS : -RADIUS)) / V3D_CELL),
 				    floor((z + (i & 2 ? RADIUS : -RADIUS)) / V3D_CELL)))
 			return 1;
 	return 0;
@@ -70,7 +70,7 @@ void game_step(struct game *s, double dt, double walk, double strafe, double tur
 void game_auto(struct game *s, double dt)
 {
 	static const int step[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-	const struct v3d_header *h = vs3d_world_header(s->w);
+	const struct v3d_header *h = world_header(s->w);
 	short from[V3D_MAX_CELLS * V3D_MAX_CELLS], queue[V3D_MAX_CELLS * V3D_MAX_CELLS];
 	int width = h->width, here, goal = -1, head = 0, tail = 0, i, k;
 	double tx, tz, turn;
@@ -88,7 +88,7 @@ void game_auto(struct game *s, double dt)
 		for (k = 0; k < 4; k++) {
 			int to = at + step[k][0] + step[k][1] * width;
 
-			if (!vs3d_world_wall(s->w, to % width, to / width) && from[to] < 0) {
+			if (!world_wall(s->w, to % width, to / width) && from[to] < 0) {
 				from[to] = at;
 				queue[tail++] = to;
 			}
@@ -108,7 +108,7 @@ void game_auto(struct game *s, double dt)
 	game_step(s, dt, k ? fmin(1, hypot(tx, tz) / (SPEED * dt)) : 0, 0, fmax(-1, fmin(1, turn)));
 }
 
-void game_motion(const struct vs3d_world *w, const struct vs3d_camera *from, const struct vs3d_camera *to,
+void game_motion(const struct world *w, const struct world_camera *from, const struct world_camera *to,
 		 double retraces, double *pan_step, double *zoom_step)
 {
 	double s = sin(to->yaw), c = cos(to->yaw), dx = to->x - from->x, dz = to->z - from->z;
@@ -119,8 +119,8 @@ void game_motion(const struct vs3d_world *w, const struct vs3d_camera *from, con
 	if (retraces <= 0)
 		return;
 	if (ahead || side)
-		depth = fmax(0.3, vs3d_world_depth(w, to));
-	*pan_step = VS3D_FOCAL * (turn + side / depth) / retraces;
+		depth = fmax(0.3, world_depth(w, to));
+	*pan_step = WORLD_FOCAL * (turn + side / depth) / retraces;
 	/* The scanout cannot make a picture smaller, so walking backwards shows it unchanged. */
-	*zoom_step = fmax(0, VS3D_WIDTH * ahead / depth / retraces);
+	*zoom_step = fmax(0, POTOK_WIDTH * ahead / depth / retraces);
 }

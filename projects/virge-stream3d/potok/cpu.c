@@ -38,6 +38,11 @@ static void *open_cpu(const struct potok_options *o)
 
 	if (!c)
 		return NULL;
+	if (o->margin || o->zoom || o->fixed || o->way) {
+		fprintf(stderr, "potok: the processor has only one way and no moving view\n");
+		free(c);
+		return NULL;
+	}
 	c->fd = -1;
 	if (!o->screen)
 		return c;
@@ -124,6 +129,15 @@ static void compute(struct cpu *c, unsigned short *to, const struct potok_relati
 		to[i] = out;
 	}
 }
+
+static int ready(void *x, int f) { (void)x, (void)f; return 1; }
+static int expect(void *x, const int *f, int n) { (void)x, (void)f, (void)n; return 0; }
+static int view(void *x, double pan, double pan_step, double zoom, double zoom_step)
+{
+	(void)x;
+	return pan || pan_step || zoom || zoom_step ? -1 : 0;
+}
+static int fixed(void *x, const unsigned short *pixels) { (void)x, (void)pixels; return -1; }
 
 static int begin(void *x)
 {
@@ -327,5 +341,6 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_cpu = {
-	"cpu", open_cpu, close_cpu, form, changed, derived, relate, keep, forget, begin, links, commit, observe, stats
+	"cpu", open_cpu, close_cpu, form, changed, derived, relate, keep, forget,
+	ready, expect, view, fixed, begin, links, commit, observe, stats
 };

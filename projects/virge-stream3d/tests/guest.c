@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../demos/scene.h"
+#include "../lib/vs3d.h"
 #include "../driver/vs3d_regs.h"
 #include "model.h"
 

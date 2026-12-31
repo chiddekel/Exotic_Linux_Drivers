@@ -71,3 +71,11 @@ the saved screen (two port writes that fit into the length of the old code), and
 state (`potok_keep()`) and draws it again with the game's shade (`POTOK_RECALL`). On the ViRGE the 2D
 engine copies the state inside the video memory; no pixel passes the CPU. In 86Box, the mean
 brightness of the picture is 43 of 255, that of the game drawn by the CPU in another run is 46.
+
+## Finished pictures
+
+A game whose polygons are not known gets no 3D from the card, but its picture still goes through Potok
+as one form for the whole state (`potok/picture.c`). A 640x480 picture takes 31 ms in 86Box if the next
+one follows at once, most of it waiting for the card. DOSEMU used to start the next picture
+immediately. Then the game got almost no time, and Tomb Raider could stand still in its black intro
+(5 of 5 runs with one build). Now the game always gets as much time as its last picture took.

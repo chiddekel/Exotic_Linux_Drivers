@@ -314,10 +314,10 @@ static int rebuild(struct ptk *p)
 
 /* --- Drawing */
 
-static int triangle(struct vs3d *g, const struct corner *v, const struct ptk_record *cam, unsigned color)
+static void triangle(struct potok *to, const struct corner *v, const struct ptk_record *cam, unsigned color)
 {
 	struct corner q[4];
-	struct vs3d_vertex s[4], t[3];
+	struct potok_point s[4];
 	int i, n = 0;
 
 	for (i = 0; i < 3; i++) {
@@ -345,31 +345,28 @@ static int triangle(struct vs3d *g, const struct corner *v, const struct ptk_rec
 		s[i].b = (color & 31) << 3;
 	}
 	for (i = 1; i + 1 < n; i++) {
-		t[0] = s[0];
-		t[1] = s[i];
-		t[2] = s[i + 1];
-		if (vs3d_triangle(g, t, -1))
-			return -1;
+		struct potok_link *l = potok_link(to, POTOK_COLOR, -1);
+
+		l->p[0] = s[0];
+		l->p[1] = s[i];
+		l->p[2] = s[i + 1];
 	}
-	return 0;
 }
 
 /* Far to near: first what is behind the plane, seen from the camera. */
-static int walk(struct ptk *p, struct vs3d *g, int at)
+static void walk(struct ptk *p, struct potok *to, int at)
 {
 	const struct scene *s = &p->now;
 	struct corner eye = { s->camera.a, s->camera.b, s->camera.c };
 	int n, i, in_front;
 
 	if (at < 0)
-		return 0;
+		return;
 	in_front = side(&p->piece[at], &eye) > 0;
-	if (walk(p, g, in_front ? p->piece[at].back : p->piece[at].front))
-		return -1;
+	walk(p, to, in_front ? p->piece[at].back : p->piece[at].front);
 	/* In one plane the face with the lowest number wins, so it comes last. */
 	if (p->piece[at].same < 0) {
-		if (triangle(g, p->piece[at].v, &s->camera, s->face[p->piece[at].face].color))
-			return -1;
+		triangle(to, p->piece[at].v, &s->camera, s->face[p->piece[at].face].color);
 	} else {
 		int last = PTK_FACES;
 
@@ -378,16 +375,15 @@ static int walk(struct ptk *p, struct vs3d *g, int at)
 				if (p->piece[i].face < last && p->piece[i].face > n)
 					n = p->piece[i].face;
 			for (i = at; i >= 0 && n >= 0; i = p->piece[i].same)
-				if (p->piece[i].face == n &&
-				    triangle(g, p->piece[i].v, &s->camera, s->face[n].color))
-					return -1;
+				if (p->piece[i].face == n)
+					triangle(to, p->piece[i].v, &s->camera, s->face[n].color);
 			last = n;
 		} while (n >= 0);
 	}
-	return walk(p, g, in_front ? p->piece[at].front : p->piece[at].back);
+	walk(p, to, in_front ? p->piece[at].front : p->piece[at].back);
 }
 
-int ptk_draw(struct ptk *p, struct vs3d *g)
+int ptk_draw(struct ptk *p, struct potok *to)
 {
 	const struct ptk_record none = { 0 };
 	struct corner sky[2][3] = { { { -160, 120, 160 }, { 160, 120, 160 }, { 160, -120, 160 } },
@@ -398,8 +394,10 @@ int ptk_draw(struct ptk *p, struct vs3d *g)
 	if (p->dirty && rebuild(p))
 		return -1;
 	p->dirty = 0;
-	return triangle(g, sky[0], &none, p->now.sky) || triangle(g, sky[1], &none, p->now.sky) ||
-	       walk(p, g, p->root) ? -1 : 0;
+	triangle(to, sky[0], &none, p->now.sky);
+	triangle(to, sky[1], &none, p->now.sky);
+	walk(p, to, p->root);
+	return 0;
 }
 
 void ptk_stats(const struct ptk *p, struct ptk_stats *out)

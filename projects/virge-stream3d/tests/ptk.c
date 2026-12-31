@@ -9,8 +9,8 @@
 #include "../engine/ptk.h"
 #include "model.h"
 
-struct vs3d { int x; };
-static struct vs3d card;
+typedef struct vs3d_vertex vertex;	/* the same members as struct potok_point */
+static struct potok *potok;
 static unsigned dw[VS3D_MAX_CMD_BYTES / 4];
 static struct vs3d_cmdbuf cmd;
 static unsigned char vram[VS3D_VRAM_BYTES];
@@ -18,13 +18,19 @@ static unsigned short *image = (unsigned short *)(vram + VS3D_BUF0), want[320 * 
 static double depth[320 * 240];
 static int passed, failed;
 
-int vs3d_triangle(struct vs3d *g, const struct vs3d_vertex v[3], int t)
+static void *opened(const struct potok_options *o) { (void)o; return &cmd; }
+static void closed(void *x) { (void)x; }
+static int nothing(void *x) { (void)x; return 0; }
+static int links(void *x, const struct potok_link *l, int n)
 {
-	(void)g;
-	(void)t;
-	vs3d_emit(&cmd, v, 0);
+	(void)x;
+	for (; n--; l++)
+		vs3d_emit(&cmd, (const vertex *)l->p, 0);
 	return cmd.overflow ? -1 : 0;
 }
+static const struct potok_executor model = { .name = "model", .open = opened, .close = closed, .begin = nothing,
+	.links = links, .commit = nothing };
+const struct potok_executor potok_virge = { .name = "none" }, potok_cpu = { .name = "none" };
 
 static void result(int ok, const char *what)
 {
@@ -58,7 +64,7 @@ static int draw(struct ptk *p)
 {
 	vs3d_cmdbuf_init(&cmd, dw, sizeof(dw) / 4, 20);
 	memset(image, 0xff, 2 * 320 * 240);
-	if (ptk_draw(p, &card))
+	if (potok_begin(potok) || ptk_draw(p, potok) || potok_commit(potok))
 		return -1;
 	model_run(vram, VS3D_BUF0, dw, cmd.n);
 	return 0;
@@ -244,7 +250,7 @@ static void test_damage(void)
 	};
 	int i, ok = 1, n;
 
-	result(ptk_draw(p, &card) && !ptk_frame(p, "", 0) == 0, "nothing to draw before the first frame");
+	result(ptk_draw(p, potok) && !ptk_frame(p, "", 0) == 0, "nothing to draw before the first frame");
 	begin(65535, 0x1234);
 	put(PTK_CAMERA, 0, 0, 0, 0, 0);
 	result(send(p) != 0, "a stream must begin with RESET");
@@ -354,6 +360,7 @@ static int compare(const char *stream, const char *picture)
 
 int main(int argc, char **argv)
 {
+	potok = potok_open(&model, NULL);
 	if (argc == 4 && !strcmp(argv[1], "--compare"))
 		return compare(argv[2], argv[3]);
 	srand(1);

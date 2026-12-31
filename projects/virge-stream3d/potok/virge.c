@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * Runs Potok on an S3 ViRGE: triangles of its 3D engine, forms in its memory. The only file
  * between the games and the card. */
+#include <stdio.h>
 #include <stdlib.h>
 #include "potok.h"
 #include "relation.h"
 #include "../lib/vs3d.h"
 
+typedef char same_margin[POTOK_MARGIN == VS3D_MAX_MARGIN ? 1 : -1];
 /* Points are given to the card library without copying them. */
 typedef char same_point[sizeof(struct potok_point) == sizeof(struct vs3d_vertex) ? 1 : -1];
 typedef struct vs3d_vertex vertex;	/* read in another file only */
@@ -62,14 +64,22 @@ static int copy(struct card *c, int dst, int src, int dx, int dy, int sx, int sy
 static void *open_card(const struct potok_options *o)
 {
 	struct card *c = calloc(1, sizeof(*c));
-	struct vs3d *g = c ? vs3d_open(vs3d_config_find("ALL+clock")) : NULL;
+	const struct vs3d_config *way = vs3d_config_find(o->way ? o->way : "ALL+clock");
+	struct vs3d *g = c && way ? vs3d_open(way) : NULL;
 
+	if (!way)
+		fprintf(stderr, "potok: unknown way \"%s\"; see vs3d-bench --list\n", o->way);
+	if (g && (o->margin || o->zoom || o->fixed) && vs3d_wide(g, o->margin, o->fixed, o->zoom)) {
+		vs3d_close(g);
+		g = NULL;
+	}
 	if (!g) {
 		free(c);
 		return NULL;
 	}
 	c->g = g;
 	c->bank[0].surface = c->bank[1].surface = -1;
+	vs3d_vsync(g, way->frames == 1);	/* with two the next one may be drawn before the retrace */
 	vs3d_pace(g, o->retraces ? o->retraces : 1);
 	vs3d_frame_limit(g, o->forms ? o->forms : VS3D_FRAME_TEXTURES);
 	return c;
@@ -216,6 +226,14 @@ static int keep(void *x)
 	return k;
 }
 
+static int ready(void *x, int f) { return vs3d_is_resident(((struct card *)x)->g, f); }
+static int expect(void *x, const int *f, int n) { return vs3d_hint(((struct card *)x)->g, f, n); }
+static int view(void *x, double pan, double pan_step, double zoom, double zoom_step)
+{
+	return vs3d_motion(((struct card *)x)->g, pan, pan_step, zoom, zoom_step);
+}
+static int fixed(void *x, const unsigned short *pixels) { return vs3d_hud(((struct card *)x)->g, pixels); }
+
 static int begin(void *x)
 {
 	struct card *c = x;
@@ -314,6 +332,9 @@ static void stats(void *x, struct potok_stats *out)
 
 	vs3d_counters(((struct card *)x)->g, &c);
 	out->loads = c.uploads;
+	out->reused = c.cache_hits;
+	out->held = c.slots;
+	out->idle_ns = c.gap_ns;
 	out->shown = c.shown;
 	out->late = c.late;
 	out->area = c.pixels;
@@ -323,5 +344,6 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_virge = {
-	"virge", open_card, close_card, form, changed, derived, relate, keep, forget, begin, links, commit, observe, stats
+	"virge", open_card, close_card, form, changed, derived, relate, keep, forget,
+	ready, expect, view, fixed, begin, links, commit, observe, stats
 };

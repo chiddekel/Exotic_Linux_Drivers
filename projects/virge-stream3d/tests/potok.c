@@ -338,6 +338,47 @@ static void test_relations(void)
 	result(n.relations == 12 && n.kept_up == 12, "a relation without changes is not computed again");
 }
 
+/* --- options.same: what did not change is not done again */
+
+static void test_same(void)
+{
+	struct potok_options o = { .same = 1 };
+	struct potok *p = potok_open(&potok_virge, &o);
+	struct potok_stats n;
+	int form = potok_form(p, input[0]), i, bad = 0, right = 1;
+	static unsigned short before[PIXELS];
+#ifndef __i386__
+	unsigned given = card_frames;
+#endif
+
+	/* step 0 and 1: the same; 2: the last link; 3: one less; 4, 5: the form; 6: again the same */
+	for (i = 0; i < 7; i++) {
+		if (i == 4 || i == 5) {
+			input[0][5] ^= 0x7fff;
+			potok_changed(p, form);
+		}
+		bad |= potok_begin(p);
+		cover(p, 80, 160, 240);
+		quad(p, POTOK_FORM, form, 0, 0);
+		quad(p, POTOK_FORM, form, 128, 0);
+		if (i < 3)
+			quad(p, POTOK_FORM, form, i == 2 ? 64 : 0, 112);
+		bad |= potok_commit(p) || potok_observe(p, i % 6 ? b : a);
+		if (i == 5)
+			memcpy(before, b, sizeof(b));
+		if (i == 1 || i == 6)
+			right &= !memcmp(a, i == 1 ? b : before, sizeof(a));
+		if (i == 3)
+			right &= b[230 * 320 + 100] != a[230 * 320 + 100];
+	}
+	potok_stats(p, &n);
+	potok_close(p);
+	result(!bad && right && n.steps == 7 && n.same == 2, "a transition without changes is not carried out");
+#ifndef __i386__
+	result(card_frames - given == 5, "the card got the other five");
+#endif
+}
+
 /* --- A state that is kept, and is below later ones */
 
 static int kept(const struct potok_executor *how, int light, int first, unsigned short *out)
@@ -425,6 +466,7 @@ int main(int argc, char **argv)
 	test_list(argc > 1 ? argv[1] : NULL);
 	test_kept();
 	test_relations();
+	test_same();
 	test_mistakes();
 	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);
 	return failed != 0;

@@ -20,6 +20,7 @@
  * VS3D_PHD_SHOT=N: every N pictures the game draws too, and both pictures are kept in the
  * directory VS3D_PHD_DIR: phd-NNNN-potok.ppm and phd-NNNN-cpu.ppm. N below 0: the
  * game does not draw then. With VS3D_PHD=count only the pictures of the game are kept. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,10 @@ static int search(void)
 static void give_up(const char *why)
 {
   error("vs3d: %s; the game draws by itself\n", why);
+  if (logfile) {
+    fprintf(logfile, "PHD %s (%s); the game draws by itself\n", why, strerror(errno));
+    fflush(logfile);
+  }
   memcpy(code + CODE_DRAW, draw_was, sizeof(draw_was));
   code[CODE_COPY + 3] = 0;
   if (potok) potok_close(potok);

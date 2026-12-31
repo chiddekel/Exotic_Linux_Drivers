@@ -46,7 +46,7 @@ static unsigned hash(unsigned h, const void *data, unsigned n)
 	return h;
 }
 
-int scene_open(struct scene *s, struct vs3d *g, const char *name)
+int scene_open(struct scene *s, void *to, const char *name)
 {
 	int i;
 	unsigned v = SCENE_VERSION;
@@ -62,17 +62,17 @@ int scene_open(struct scene *s, struct vs3d *g, const char *name)
 		fprintf(stderr, "unknown scene \"%s\"; use small, medium, large or 16MB\n", name);
 		return -1;
 	}
-	s->pixels = malloc(s->textures * VS3D_TEX_BYTES);
+	s->pixels = malloc(s->textures * (2 * SCENE_SIDE * SCENE_SIDE));
 	if (!s->pixels)
 		return -1;
 	s->hash = hash(2166136261u, &v, sizeof(v));
 	s->hash = hash(s->hash, &s->grid, sizeof(s->grid));
 	for (i = 0; i < s->textures; i++) {
-		unsigned short *p = s->pixels + i * VS3D_TEX_BYTES / 2;
+		unsigned short *p = s->pixels + i * (2 * SCENE_SIDE * SCENE_SIDE) / 2;
 
 		make_texture(p, i);
-		s->hash = hash(s->hash, p, VS3D_TEX_BYTES);
-		s->tex[i] = vs3d_texture(g, p);
+		s->hash = hash(s->hash, p, (2 * SCENE_SIDE * SCENE_SIDE));
+		s->tex[i] = scene_form(to, p);
 		if (s->tex[i] < 0)
 			return -1;
 	}
@@ -99,12 +99,12 @@ static struct camera camera_at(int frame)
 	return c;
 }
 
-static int triangle(struct vs3d *g, const struct camera *cam, const struct point *a,
+static int triangle(void *to, const struct camera *cam, const struct point *a,
 		    const struct point *b, const struct point *c, int tex)
 {
 	const struct point *in[3] = { a, b, c };
 	struct point p[3], q[4];
-	struct vs3d_vertex v[4], t[3];
+	struct scene_point v[4], t[3];
 	int i, n = 0;
 
 	for (i = 0; i < 3; i++) {
@@ -141,17 +141,17 @@ static int triangle(struct vs3d *g, const struct camera *cam, const struct point
 		t[0] = v[0];
 		t[1] = v[i];
 		t[2] = v[i + 1];
-		if (vs3d_triangle(g, t, tex))
+		if (scene_triangle(to, t, tex))
 			return -1;
 	}
 	return 0;
 }
 
-int scene_draw(struct scene *s, struct vs3d *g, int frame)
+int scene_draw(struct scene *s, void *to, int frame)
 {
 	/* Corner k to corner k+1: floor, right wall, ceiling, left wall. */
 	static const double corner[5][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 } };
-	static const struct vs3d_vertex sky[6] = {
+	static const struct scene_point sky[6] = {
 		{ 0, 0, 0, 0, 16, 16, 40 }, { 320, 0, 0, 0, 16, 16, 40 }, { 320, 240, 0, 0, 0, 0, 8 },
 		{ 0, 0, 0, 0, 16, 16, 40 }, { 320, 240, 0, 0, 0, 0, 8 }, { 0, 240, 0, 0, 0, 0, 8 },
 	};
@@ -160,7 +160,7 @@ int scene_draw(struct scene *s, struct vs3d *g, int frame)
 
 	if (first < 0)
 		first = 0;
-	if (vs3d_triangle(g, sky, -1) || vs3d_triangle(g, sky + 3, -1))
+	if (scene_triangle(to, sky, -1) || scene_triangle(to, sky + 3, -1))
 		return -1;
 	/* Back to front. The walls of one section never cover each other. */
 	for (i = first + VISIBLE - 1; i >= first; i--)
@@ -183,8 +183,8 @@ int scene_draw(struct scene *s, struct vs3d *g, int frame)
 						p[k].u = f * 128;
 						p[k].v = h * 128;
 					}
-					if (triangle(g, &cam, &p[0], &p[1], &p[2], tex) ||
-					    triangle(g, &cam, &p[0], &p[2], &p[3], tex))
+					if (triangle(to, &cam, &p[0], &p[1], &p[2], tex) ||
+					    triangle(to, &cam, &p[0], &p[2], &p[3], tex))
 						return -1;
 				}
 		}
