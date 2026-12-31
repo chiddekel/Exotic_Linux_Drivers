@@ -51,14 +51,14 @@ pixels differ by more than 48 of 255; the card is about 4 of 255 darker.
 |---|---|---|
 | S3D CUBE | gives triangles to the ViRGE (control "yes") | not possible: no 3D engine there |
 | Screamer demo | intro 2.8, reaches the race | stops after the DOS/4GW banner (seen through X) |
-| Descent II demo | asks for a pilot name, not measured further | the same |
-| Terminal Velocity | menu | menu |
-| Whiplash demo | black screen for 60 s | intro 13.8 at 320x200, menu |
+| Descent II demo | asks for a pilot name, not measured further | playable, see below |
+| Terminal Velocity | menu | playable, see below |
+| Whiplash demo | black screen for 60 s | playable, see below |
 | MechWarrior 2 demo | ends: "VESA compatible graphics card not found" | not tried |
 
 ## Open
 
-- Games other than Tomb Raider need their own key presses to get into a level.
+- Screamer shows only black pictures in DOSEMU and then ends; MechWarrior 2 finds no sound card.
 - 8 bits per pixel on `/dev/fb0`: DOSEMU stops while it still shows text.
 - `fbset -depth 16` before the start gives wrong colours in the game.
 - The polygon list of other games is not known, so they get no 3D from the card.
@@ -79,3 +79,23 @@ as one form for the whole state (`potok/picture.c`). A 640x480 picture takes 31 
 one follows at once, most of it waiting for the card. DOSEMU used to start the next picture
 immediately. Then the game got almost no time, and Tomb Raider could stand still in its black intro
 (5 of 5 runs with one build). Now the game always gets as much time as its last picture took.
+
+## Descent II, Terminal Velocity and Whiplash through Potok
+
+Played on 2026-12-31 in 86Box by `gameprobe` with key presses, 320x200, `updatefreq 2`. Pictures/s are
+those that differ from the one before, counted by the picture output itself (`VS3D_OUT_LOG`). The CPU
+draws the 3D; Potok only brings the finished picture to the card, about 2 ms each.
+
+| Game | Start | Reached | Pictures/s |
+|---|---|---|---|
+| Terminal Velocity | `make velocity` | first mission, flying | 20 to 21 |
+| Descent II demo | `make descent2` | first level, flying and turning | 16 to 17.5 |
+| Whiplash demo | `make whiplash` | race, driving | 12 to 17 |
+
+- `updatefreq 1` gave Descent II 16 to 19 in one run, with more pictures sent twice.
+- Without Potok (`VS3D_OUT=0`), the name screen of Terminal Velocity had 16 to 17 instead of 21, but
+  `gameprobe` read the screen meanwhile and took a part of the CPU. In the mission it was not compared.
+- Descent II and Terminal Velocity ask for a name first. Descent II: Esc skips the briefing. Terminal
+  Velocity: Space.
+- Whiplash needs a car: "car", "Auto Ariel", Esc, "start". T accelerates, F brakes, Z and X steer.
+- `VS3D_OUT_DIR=DIRECTORY` writes the sent picture every 5 seconds, to see where a game is.

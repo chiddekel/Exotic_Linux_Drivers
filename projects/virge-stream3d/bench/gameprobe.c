@@ -32,8 +32,14 @@ enum { LINES = 24, WINDOW = 5 };
 static const struct { const char *name; int code; } keys[] = {
 	{ "enter", KEY_ENTER }, { "esc", KEY_ESC }, { "space", KEY_SPACE }, { "up", KEY_UP },
 	{ "down", KEY_DOWN }, { "left", KEY_LEFT }, { "right", KEY_RIGHT }, { "ctrl", KEY_LEFTCTRL },
-	{ "alt", KEY_LEFTALT }, { "y", KEY_Y }, { "n", KEY_N }, { "a", KEY_A }, { "1", KEY_1 },
-	{ "tab", KEY_TAB }, { "f1", KEY_F1 }, { "kpenter", KEY_KPENTER },
+	{ "alt", KEY_LEFTALT }, { "shift", KEY_LEFTSHIFT }, { "tab", KEY_TAB }, { "kpenter", KEY_KPENTER },
+	{ "f1", KEY_F1 }, { "f2", KEY_F2 }, { "f3", KEY_F3 }, { "f4", KEY_F4 }, { "f5", KEY_F5 }, { "f10", KEY_F10 },
+	{ "a", KEY_A }, { "b", KEY_B }, { "c", KEY_C }, { "d", KEY_D }, { "e", KEY_E }, { "f", KEY_F },
+	{ "g", KEY_G }, { "h", KEY_H }, { "i", KEY_I }, { "j", KEY_J }, { "k", KEY_K }, { "l", KEY_L },
+	{ "m", KEY_M }, { "n", KEY_N }, { "o", KEY_O }, { "p", KEY_P }, { "q", KEY_Q }, { "r", KEY_R },
+	{ "s", KEY_S }, { "t", KEY_T }, { "u", KEY_U }, { "v", KEY_V }, { "w", KEY_W }, { "x", KEY_X },
+	{ "y", KEY_Y }, { "z", KEY_Z }, { "0", KEY_0 }, { "1", KEY_1 }, { "2", KEY_2 }, { "3", KEY_3 },
+	{ "4", KEY_4 }, { "5", KEY_5 }, { "6", KEY_6 }, { "7", KEY_7 }, { "8", KEY_8 }, { "9", KEY_9 },
 };
 
 static double now(void)

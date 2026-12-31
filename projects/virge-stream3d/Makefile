@@ -12,7 +12,7 @@ LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
-.PHONY: FORCE check layers guest dosbox dosemu tombraider in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
+.PHONY: FORCE check layers guest dosbox dosemu tombraider descent2 velocity whiplash in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
 
 check: layers build/potok build/relate build/relcompile build/plans build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
@@ -161,12 +161,16 @@ potoktest: guest emulator-dir build/ptk
 	./build/ptk build/scene.ptk
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-potok --shot potok.ppm scene.ptk"
 	./build/ptk --compare build/scene.ptk $(VIRGE_EMULATOR_DIR)/vm-test/out/potok.ppm
-# Tomb Raider in a window of 86Box, to play. The guest must have the demo in /games/TOMB.
-tombraider: guest emulator-dir
+# A game in a window of 86Box, to play. The guest must have it in /games.
+tombraider: GAME = TOMB TOMB.EXE
+descent2: GAME = D2 D2DEMO.EXE
+velocity: GAME = TV TV.EXE
+whiplash: GAME = WHIPLASH WHIP.EXE
+tombraider descent2 velocity whiplash: guest emulator-dir
 	@[ -f dosemu/build/libplugin_sdl.so ] || $(MAKE) dosemu
-	@rm -rf build/tombraider && mkdir build/tombraider
-	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/tombraider.sh build/tombraider/
-	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/tombraider "sh ./tombraider.sh"
+	@mkdir -p build/game
+	@cp build/vs3d.ko build/vs3d-restore dosemu/build/libplugin_sdl.so dosemu/game.sh build/game/
+	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/game "sh ./game.sh $(GAME)"
 
 relatetest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-relatetest ALL+clock 200 && ./vs3d-relatetest BASE 5 && ./vs3d-planstest && ./vs3d-potoktest"

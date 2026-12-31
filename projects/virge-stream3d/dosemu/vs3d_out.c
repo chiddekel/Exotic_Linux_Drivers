@@ -3,7 +3,8 @@
  * that DOSEMU emulates; the finished picture becomes the next state as one form. Text and all
  * other modes stay with SDL.
  *
- * VS3D_OUT=0 switches this off. VS3D_OUT_LOG=FILE adds a line of numbers every 5 seconds. */
+ * VS3D_OUT=0 switches this off. VS3D_OUT_LOG=FILE adds a line of numbers every 5 seconds, and
+ * VS3D_OUT_DIR=DIRECTORY then also writes the picture there, as out-SECOND.ppm. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,33 @@ static void line(void *of, unsigned y, unsigned char *to)
   }
 }
 
+/* The picture as it was sent. Slow: only to see what a game shows. */
+static void shot(void)
+{
+  static double first;
+  const char *dir = getenv("VS3D_OUT_DIR");
+  unsigned char row[640];
+  char name[200];
+  FILE *f;
+  int x, y, step = width > 400 ? 2 : 1;	/* a large picture at half its size */
+
+  if (!first) first = now();
+  if (!dir) return;
+  snprintf(name, sizeof(name), "%s/out-%03d.ppm", dir, (int)(now() - first));
+  f = fopen(name, "wb");
+  if (!f) return;
+  fprintf(f, "P6\n%d %d\n255\n", width / step, height / step);
+  for (y = 0; y < height; y += step) {
+    copy_line(row, y);
+    for (x = 0; x < width; x += step) {
+      const unsigned char *c = colours[row[x]];
+
+      fputc(c[0] << 2, f); fputc(c[1] << 2, f); fputc(c[2] << 2, f);
+    }
+  }
+  fclose(f);
+}
+
 /* The links of the game follow: only one of the two can hold the executor. */
 void vs3d_out_release(void) { leave(); }
 
@@ -164,8 +192,9 @@ int vs3d_out_update(vga_emu_update_type *veut)
       fprintf(logfile, "OUT %dx%d planes %d: %.1f sent/s, %.1f different/s, %.2f ms each\n", width, height,
               vga.mem.planes, pictures / (t - since), most / (t - since), spent * 1e3 / pictures);
       fflush(logfile);
+      shot();
     }
-    since = t;
+    since = now();
     spent = 0;
     pictures = 0;
     memset(count, 0, sizeof(count));
