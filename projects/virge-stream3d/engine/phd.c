@@ -57,26 +57,26 @@ void phd_stats(struct phd *p, struct phd_stats *out)
 
 /* --- Textures */
 
-static int prepare(struct tile *t, struct vs3d *g)
+static int prepare(struct tile *t, struct potok *g)
 {
 	if (!t->pixels) {
 		t->pixels = calloc(TILE * TILE, 2);
 		if (!t->pixels)
 			return -1;
-		t->handle = vs3d_texture(g, t->pixels);
+		t->handle = potok_form(g, t->pixels);
 		if (t->handle < 0) {
 			free(t->pixels);
 			t->pixels = NULL;
 			return -1;
 		}
 	} else {
-		vs3d_texture_changed(g, t->handle);
+		potok_changed(g, t->handle);
 	}
 	return 0;
 }
 
 /* A part of 128x128 texels of a page, from a multiple of 64. */
-static int texture(struct phd *p, struct vs3d *g, int page, int ox, int oy)
+static int texture(struct phd *p, struct potok *g, int page, int ox, int oy)
 {
 	struct tile *t = &p->tile[(page * ORIGINS + oy) * ORIGINS + ox];
 	const unsigned char *from = p->s->page[page] + oy * 64 * 256 + ox * 64;
@@ -124,7 +124,7 @@ static void look_at_palette(struct phd *p)
 
 /* --- Polygons */
 
-static void place(struct phd *p, struct vs3d_vertex *q, const struct corner *c, const double color[3])
+static void place(struct phd *p, struct potok_point *q, const struct corner *c, const double color[3])
 {
 	double m = 2 - c->g * (1 / 4096.);
 
@@ -143,22 +143,21 @@ static void place(struct phd *p, struct vs3d_vertex *q, const struct corner *c, 
 	q->b = m * color[2];
 }
 
-static int textured(struct phd *p, struct vs3d *g, const struct corner *c, int tex, int key)
+static void textured(struct phd *p, struct potok *g, const struct corner *c, int tex, int key)
 {
 	double white[3] = { 255.99 * p->r, 255.99 * p->g, 255.99 * p->b };
-	struct vs3d_vertex q[3];
+	struct potok_link *l = potok_link(g, key ? POTOK_HOLES : POTOK_LIGHT, tex);
 	int i;
 
 	for (i = 0; i < 3; i++)
-		place(p, &q[i], &c[i], white);
+		place(p, &l->p[i], &c[i], white);
 	p->n.triangles++;
-	return key ? vs3d_triangle_key(g, q, tex) : vs3d_triangle_lit(g, q, tex);
 }
 
 /* The card interpolates texels evenly on the screen. A triangle that comes near is cut in the
  * middle of its longest side until the error of that is about a texel. Here u and v are texels,
  * not yet multiplied by w. */
-static int perspective(struct phd *p, struct vs3d *g, const struct corner *c, int tex, int key, int depth)
+static void perspective(struct phd *p, struct potok *g, const struct corner *c, int tex, int key, int depth)
 {
 	struct corner m, t[3];
 	const struct corner *a, *b;
@@ -181,8 +180,10 @@ static int perspective(struct phd *p, struct vs3d *g, const struct corner *c, in
 			side = i;
 		}
 	}
-	if (side < 0)
-		return textured(p, g, c, tex, key);
+	if (side < 0) {
+		textured(p, g, c, tex, key);
+		return;
+	}
 	a = &c[side];
 	b = &c[side == 2 ? 0 : side + 1];
 	m.w = a->w + b->w;
@@ -196,11 +197,10 @@ static int perspective(struct phd *p, struct vs3d *g, const struct corner *c, in
 	t[0] = *a;
 	t[1] = m;
 	t[2] = c[side == 0 ? 2 : side - 1];
-	if (perspective(p, g, t, tex, key, depth + 1))
-		return -1;
+	perspective(p, g, t, tex, key, depth + 1);
 	t[0] = m;
 	t[1] = *b;
-	return perspective(p, g, t, tex, key, depth + 1);
+	perspective(p, g, t, tex, key, depth + 1);
 }
 
 /* First multiple of 64 for a tile that holds all texels, multiples of 128 if possible. */
@@ -212,7 +212,7 @@ static int origin(double least, double most)
 	return (o & 1) && most <= (o + 1) * 64 ? o - 1 : o;
 }
 
-static int texture_polygon(struct phd *p, struct vs3d *g, struct corner *c, int n, int page, int near, int key)
+static int texture_polygon(struct phd *p, struct potok *g, struct corner *c, int n, int page, int near, int key)
 {
 	double u0 = 256, v0 = 256, u1 = 0, v1 = 0;
 	int i, ox, oy, tex;
@@ -239,33 +239,37 @@ static int texture_polygon(struct phd *p, struct vs3d *g, struct corner *c, int 
 	for (i = 1; i + 1 < n; i++) {
 		struct corner t[3] = { c[0], c[i], c[i + 1] };
 
-		if (near ? perspective(p, g, t, tex, key, 0) : textured(p, g, t, tex, key))
-			return -1;
+		if (near)
+			perspective(p, g, t, tex, key, 0);
+		else
+			textured(p, g, t, tex, key);
 	}
 	return 0;
 }
 
-static int color_polygon(struct phd *p, struct vs3d *g, const struct corner *c, int n, int color, double alpha)
+static int color_polygon(struct phd *p, struct potok *g, const struct corner *c, int n, int color, double cover)
 {
 	const unsigned char *e = p->s->shown + 3 * (color & 255);
 	double light[3] = { (e[0] & 63) * 4, (e[1] & 63) * 4, (e[2] & 63) * 4 };
-	struct vs3d_vertex q[3];
+	struct potok_point q[3];
 	int i;
 
 	place(p, &q[0], &c[0], light);
 	place(p, &q[2], &c[1], light);
 	for (i = 2; i < n; i++) {
+		struct potok_link *l = potok_link(g, cover < 255 ? POTOK_MIX : POTOK_COLOR, -1);
+
 		q[1] = q[2];
 		place(p, &q[2], &c[i], light);
 		p->n.triangles++;
-		if (vs3d_triangle_mix(g, q, alpha))
-			return -1;
+		l->cover = cover;
+		memcpy(l->p, q, sizeof(q));
 	}
 	return 0;
 }
 
 /* A quad one pixel wide; the game draws bars and frames with such lines. */
-static int line(struct phd *p, struct vs3d *g, const short *r)
+static int line(struct phd *p, struct potok *g, const short *r)
 {
 	struct corner c[4] = { { 0 } };
 	int wide = abs(r[2] - r[0]) >= abs(r[3] - r[1]), swap = wide ? r[2] < r[0] : r[3] < r[1], i;
@@ -284,7 +288,7 @@ static int line(struct phd *p, struct vs3d *g, const short *r)
 	return color_polygon(p, g, c, 4, r[4], 255);
 }
 
-static int sprite(struct phd *p, struct vs3d *g, const short *r)
+static int sprite(struct phd *p, struct potok *g, const short *r)
 {
 	struct corner c[4];
 	unsigned short e[4];	/* page, first texel, size in 1/256 texel */
@@ -306,7 +310,7 @@ static int sprite(struct phd *p, struct vs3d *g, const short *r)
 }
 
 /* 0: drawn, 1: record that is not understood, -1: failed */
-static int polygon(struct phd *p, struct vs3d *g, const short *r)
+static int polygon(struct phd *p, struct potok *g, const short *r)
 {
 	struct corner c[CORNERS];
 	int kind = r[0], n = r[2], i;
@@ -366,7 +370,7 @@ static int polygon(struct phd *p, struct vs3d *g, const short *r)
 
 /* --- What the game drew itself: menus lie on a picture, the 3D view lies on black. */
 
-static int below(struct phd *p, struct vs3d *g)
+static int below(struct phd *p, struct potok *g)
 {
 	const struct phd_scene *s = p->s;
 	const unsigned *w = (const unsigned *)s->picture;
@@ -385,15 +389,14 @@ static int below(struct phd *p, struct vs3d *g)
 		c[i].g = 4096;
 	}
 	if (!any || s->width / step > BACK_X * TILE || s->height / step > BACK_Y * TILE) {
-		struct vs3d_vertex q[3];
 		const double black[3] = { 0, 0, 0 };
 
 		for (i = 0; i < 2; i++) {
-			place(p, &q[0], &c[0], black);
-			place(p, &q[1], &c[1 + i], black);
-			place(p, &q[2], &c[2 + i], black);
-			if (vs3d_triangle(g, q, -1))
-				return -1;
+			struct potok_link *l = potok_link(g, POTOK_COLOR, -1);
+
+			place(p, &l->p[0], &c[0], black);
+			place(p, &l->p[1], &c[1 + i], black);
+			place(p, &l->p[2], &c[2 + i], black);
 		}
 		return 0;
 	}
@@ -438,14 +441,13 @@ static int below(struct phd *p, struct vs3d *g)
 			for (i = 0; i < 2; i++) {
 				struct corner q[3] = { c[0], c[1 + i], c[2 + i] };
 
-				if (textured(p, g, q, t->handle, 0))
-					return -1;
+				textured(p, g, q, t->handle, 0);
 			}
 		}
 	return 0;
 }
 
-int phd_draw(struct phd *p, struct vs3d *g, const struct phd_scene *s)
+int phd_draw(struct phd *p, struct potok *g, const struct phd_scene *s)
 {
 	int i, ret;
 

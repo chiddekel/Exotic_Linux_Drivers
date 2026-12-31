@@ -17,9 +17,9 @@ if [ ! -f $S/configured ]; then
 fi
 cd $S
 for f in dosemu/vs3d_out.c dosemu/vs3d_out.h dosemu/vs3d_phd.c dosemu/vs3d_phd.h driver/vs3d_ioctl.h driver/vs3d_regs.h \
-	engine/phd.c lib/vs3d.c lib/setup.c lib/config.c; do ln -sf /p/$f src/plugin/sdl/; done
-sed -i -e 's/^CFILES=sdl.c .*/CFILES=sdl.c vs3d_out.c vs3d_phd.c phd.c vs3d.c setup.c config.c keyb_SDL.c mouse_SDL.c snd_o_SDL.c/' \
-	-e 's|^ALL_CPPFLAGS+=$(SDL_CFLAGS).*|ALL_CPPFLAGS+=$(SDL_CFLAGS) -I/p/engine -I/p/lib -march=i586 -mtune=pentium|' src/plugin/sdl/Makefile
+	engine/phd.c potok/potok.c potok/virge.c potok/cpu.c lib/vs3d.c lib/setup.c lib/config.c; do ln -sf /p/$f src/plugin/sdl/; done
+sed -i -e 's/^CFILES=sdl.c .*/CFILES=sdl.c vs3d_out.c vs3d_phd.c phd.c potok.c virge.c cpu.c vs3d.c setup.c config.c keyb_SDL.c mouse_SDL.c snd_o_SDL.c/' \
+	-e 's|^ALL_CPPFLAGS+=$(SDL_CFLAGS).*|ALL_CPPFLAGS+=$(SDL_CFLAGS) -I/p/engine -I/p/potok -I/p/lib -march=i586 -mtune=pentium|' src/plugin/sdl/Makefile
 rm -f src/plugin/sdl/*.[do]	# no objects of other headers or flags
 make >make.log 2>&1 || { tail -30 make.log; exit 1; }
 find . -name "libplugin_sdl.so" -exec strip -o $B/libplugin_sdl.so {} \;

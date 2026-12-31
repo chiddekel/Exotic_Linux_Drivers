@@ -1,0 +1,280 @@
+/* SPDX-License-Identifier: MIT
+ * Potok on the host: the same transitions by both executors, the ViRGE through the model of the
+ * card. The two share no drawing code, so an edge or a rounded colour may differ, not more. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../engine/phd.h"
+#include "card.h"
+
+enum { PIXELS = POTOK_WIDTH * POTOK_HEIGHT };
+static unsigned short a[PIXELS], b[PIXELS];
+static int passed, failed;
+static unsigned seed = 1;
+
+static void result(int ok, const char *what)
+{
+	printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+	ok ? passed++ : failed++;
+}
+
+static double any(double from, double to)
+{
+	seed = seed * 1103515245 + 12345;
+	return from + (to - from) * (seed >> 16 & 0x7fff) / 32767;
+}
+
+/* Pixels where a colour differs by more than `steps` of 31. */
+static int differ(int steps)
+{
+	int i, k, n = 0;
+
+	for (i = 0; i < PIXELS; i++)
+		for (k = 0; k < 15; k += 5)
+			if (abs((a[i] >> k & 31) - (b[i] >> k & 31)) > steps) {
+				n++;
+				break;
+			}
+	return n;
+}
+
+static void cover(struct potok *p, int r, int g, int c)
+{
+	static const int corner[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	int i, k;
+
+	for (i = 0; i < 2; i++) {
+		struct potok_link *l = potok_link(p, POTOK_COLOR, -1);
+
+		for (k = 0; k < 3; k++) {
+			int q = corner[i][k];
+			struct potok_point v = { q == 1 || q == 2 ? 320 : 0, q >= 2 ? 240 : 0, 0, 0, r, g, c };
+
+			l->p[k] = v;
+		}
+	}
+}
+
+/* --- Every law */
+
+static unsigned short texels[POTOK_SIDE * POTOK_SIDE];
+
+static int laws(const struct potok_executor *how, int law, unsigned short *out)
+{
+	struct potok *p = potok_open(how, NULL);
+	int form, i, k, bad;
+
+	if (!p)
+		return -1;
+	form = potok_form(p, texels);
+	seed = 7 + law;
+	potok_begin(p);
+	cover(p, 90, 120, 60);
+	for (i = 0; i < 40; i++) {
+		double x = any(0, 300), y = any(0, 220);
+		struct potok_link *l = potok_link(p, law, form);
+
+		l->cover = law == POTOK_MIX ? 96 : 255;
+		for (k = 0; k < 3; k++) {
+			l->p[k].x = x + any(-60, 60);
+			l->p[k].y = y + any(-60, 60);
+			/* big spots of colour in the form, so that half a texel does not matter */
+			l->p[k].u = any(0, 127);
+			l->p[k].v = any(0, 127);
+			l->p[k].r = any(0, 255);
+			l->p[k].g = any(0, 255);
+			l->p[k].b = any(0, 255);
+		}
+	}
+	bad = potok_commit(p) || potok_observe(p, out);
+	potok_close(p);
+	return bad;
+}
+
+static void test_laws(void)
+{
+	static const char *const name[] = { "colour", "form", "light", "holes", "mix" };
+	char what[80];
+	int law, i, n;
+
+	for (i = 0; i < POTOK_SIDE * POTOK_SIDE; i++) {
+		int spot = (i % POTOK_SIDE / 32 + i / POTOK_SIDE / 32 * 4) * 2731 + 99;
+
+		texels[i] = (spot & 0x7fff) | (spot % 3 ? 0x8000 : 0);
+	}
+	for (law = 0; law < POTOK_LAWS; law++) {
+		n = laws(&potok_virge, law, a) || laws(&potok_cpu, law, b) ? -1 : differ(2);
+		sprintf(what, "law \"%s\": %d of %d pixels differ", name[law], n, PIXELS);
+		result(n >= 0 && n < PIXELS / 100, what);
+	}
+}
+
+/* --- The list of a game, written here, not taken from one */
+
+static unsigned char page[2][256 * 256], light[32 * 256], palette[768], sprites[32], screen[320 * 200];
+static const unsigned char *pages[PHD_PAGES];
+static short record[400][90];
+static unsigned item[400][2];
+static int items;
+
+static short *put(void)
+{
+	item[items][0] = (unsigned long)record[items];	/* the test is linked below 4 GiB */
+	return record[items++];
+}
+
+static void points(short *r, int kind, int about, double x, double y, double size)
+{
+	static const double corner[4][2] = { { -1, -1 }, { 1, -0.8 }, { 0.9, 1 }, { -0.8, 0.9 } };
+	int i, words = kind < 2 ? 5 : kind < 4 ? 9 : kind == 6 ? 3 : 2;
+
+	r[0] = kind;
+	r[1] = about;
+	r[2] = 4;
+	for (i = 0; i < 4; i++) {
+		short *q = r + 3 + words * i;
+		double u = 70 + 50 * corner[i][0], v = 130 + 50 * corner[i][1];
+
+		q[0] = x + size * corner[i][0];
+		q[1] = y + size * corner[i][1];
+		if (words > 2)
+			q[2] = 0x800 + 0x500 * i;
+		if (kind < 2) {
+			q[3] = u * 256;
+			q[4] = v * 256;
+		} else if (kind < 4) {
+			float w = 0.001 * (1 + i), f[3] = { w, u * 256 * w, v * 256 * w };
+
+			memcpy(q + 3, f, sizeof(f));
+		}
+	}
+}
+
+static void make_list(void)
+{
+	int i, k;
+
+	items = 0;
+	for (i = 0; i < 256 * 256; i++) {
+		page[0][i] = (i >> 5 & 7) + (i >> 13) * 8 + 1;
+		page[1][i] = i >> 12 & 1 ? 0 : (i >> 4 & 15) + 20;
+	}
+	for (i = 0; i < 768; i++)
+		palette[i] = (i * 37 + i / 3) & 63;
+	for (k = 0; k < 32; k++)
+		for (i = 0; i < 256; i++)
+			light[k * 256 + i] = i;
+	pages[0] = page[0];
+	pages[1] = page[1];
+	*(unsigned short *)(sprites + 16) = 1;
+	*(unsigned short *)(sprites + 18) = 16 << 8 | 32;
+	*(unsigned short *)(sprites + 20) = 64 << 8;
+	*(unsigned short *)(sprites + 22) = 48 << 8;
+	for (i = 0; i < 9; i++)
+		for (k = 0; k < 12; k++) {
+			double x = any(20, 300), y = any(20, 180);
+			short *r = put();
+
+			if (i == 4) {
+				short l[6] = { 4, x, y, x + 30 - 6 * k, y + 20, 9 + k };
+				memcpy(r, l, sizeof(l));
+			} else if (i == 8) {
+				short s[7] = { 8, x, y, x + 40, y + 30, 1, 0x1000 };
+				memcpy(r, s, sizeof(s));
+			} else {
+				points(r, i, i == 7 ? 24 : i > 4 ? 30 + k : k & 1, x, y, 12 + 3 * k);
+			}
+		}
+}
+
+static int list(const struct potok_executor *how, unsigned short *out, struct phd_stats *n)
+{
+	struct phd_scene s = { (const unsigned (*)[2])item, items, pages, sprites, light, palette, palette,
+			       screen, 320, 200, 0, 0 };
+	struct potok *p = potok_open(how, NULL);
+	struct phd *d = phd_open();
+	int bad;
+
+	if (!p || !d)
+		return -1;
+	bad = potok_begin(p) || phd_draw(d, p, &s) || potok_commit(p) || potok_observe(p, out);
+	phd_stats(d, n);
+	phd_close(d);
+	potok_close(p);
+	return bad;
+}
+
+static void ppm(const char *name, const unsigned short *p)
+{
+	FILE *f = fopen(name, "wb");
+	int i;
+
+	if (!f)
+		return;
+	fprintf(f, "P6 320 240 255\n");
+	for (i = 0; i < PIXELS; i++) {
+		fputc((p[i] >> 10 & 31) << 3, f);
+		fputc((p[i] >> 5 & 31) << 3, f);
+		fputc((p[i] & 31) << 3, f);
+	}
+	fclose(f);
+}
+
+static void test_list(const char *save)
+{
+	struct phd_stats n, m;
+	char what[120];
+	int bad;
+
+	make_list();
+	bad = list(&potok_virge, a, &n) || list(&potok_cpu, b, &m) ? -1 : differ(2);
+	sprintf(what, "list of a game: %u polygons, %u links, %d of %d pixels differ", n.polygons, n.triangles, bad, PIXELS);
+	result(bad >= 0 && bad < PIXELS / 40 && n.polygons == 108 && !n.unknown, what);
+	if (save) {
+		char name[300];
+
+		snprintf(name, sizeof(name), "%s-virge.ppm", save);
+		ppm(name, a);
+		snprintf(name, sizeof(name), "%s-cpu.ppm", save);
+		ppm(name, b);
+	}
+	put()[0] = 77;
+	bad = list(&potok_virge, a, &n);
+	result(!bad && n.unknown == 1, "an unknown record is counted, not drawn");
+}
+
+/* --- Mistakes are told, not shown */
+
+static void test_mistakes(void)
+{
+	const struct potok_executor *how[2] = { &potok_virge, &potok_cpu };
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		struct potok *p = potok_open(how[i], NULL);
+
+		potok_begin(p);
+		cover(p, 255, 0, 0);
+		result(!potok_commit(p) && !potok_observe(p, a), how[i]->name);
+		potok_begin(p);
+		cover(p, 0, 255, 0);
+		potok_link(p, POTOK_FORM, 3);
+		result(potok_commit(p) && !potok_observe(p, b) && !memcmp(a, b, sizeof(a)),
+		       "a link with an unknown form: the state stays");
+		potok_begin(p);
+		cover(p, 0, 0, 255);
+		result(!potok_commit(p) && !potok_observe(p, b) && b[5000] == 31, "the next transition works");
+		potok_close(p);
+	}
+	result(!card_rejected, "the driver accepts all commands");
+	result(!potok_find("other") && potok_find("cpu") == &potok_cpu, "executors by name");
+}
+
+int main(int argc, char **argv)
+{
+	test_laws();
+	test_list(argc > 1 ? argv[1] : NULL);
+	test_mistakes();
+	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);
+	return failed != 0;
+}

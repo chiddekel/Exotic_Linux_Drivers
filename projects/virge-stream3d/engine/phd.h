@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT
- * Draws the polygon list of a DOS game on the card. The software renderer of the game (Tomb
+ * Turns the polygon list of a DOS game into a transition of Potok. The software renderer of the game (Tomb
  * Raider, 1996) sorts a list of screen polygons for each picture and then fills them with the CPU.
- * This file reads the same list from the memory of the game and gives triangles to the card.
+ * This file reads the same list from the memory of the game and gives links to Potok.
  * The game is not changed and nothing of it is contained here; see docs/games.md. */
 #ifndef PHD_H
 #define PHD_H
-#include "../lib/vs3d.h"
+#include "../potok/potok.h"
 
 #define PHD_PAGES 32		/* texture pages of 256x256 pixels, 8 bits */
 #define PHD_MAX_ITEMS 8000
@@ -26,14 +26,14 @@ struct phd_scene {
 
 struct phd_stats {
 	unsigned frames, polygons, triangles, unknown, tiles, pictures;
-	unsigned bright, corners;	/* corners lighter than the texture, which the card cannot show */
+	unsigned bright, corners;	/* corners lighter than the texture, which no law can show */
 };
 
 struct phd;
 struct phd *phd_open(void);
 void phd_close(struct phd *p);
 void phd_new_textures(struct phd *p);	/* after another level was loaded */
-/* Between vs3d_begin() and vs3d_end(). -1: the list is not understood, nothing may be shown. */
-int phd_draw(struct phd *p, struct vs3d *g, const struct phd_scene *s);
+/* Between potok_begin() and potok_commit(). -1: the list is not understood, do not commit. */
+int phd_draw(struct phd *p, struct potok *g, const struct phd_scene *s);
 void phd_stats(struct phd *p, struct phd_stats *out);	/* and clears them */
 #endif

@@ -1,20 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Lets the card draw the polygons of a DOS/4GW game that runs in DOSEMU: the demo of Tomb Raider
+ * Makes the pictures of a DOS/4GW game that runs in DOSEMU transitions of Potok: the demo of Tomb Raider
  * (PC Zone, 1996). The game runs as it is up to the point where it has a sorted list of polygons
  * on the screen. There, two places of its code in memory are changed:
  *
  *	sort the list; go to "draw"	->	sort the list; out PORT_LIST; go to "draw"
  *	call "copy to VGA"		->	out PORT_COPY; jump over it or not; call "copy to VGA"
  *
- * DOSEMU sees the two port writes. At the first one this file gives the list to the card and sets
+ * DOSEMU sees the two port writes. At the first one this file gives the list to Potok and sets
  * its length to 0, so the CPU has nothing to fill. The file of the game stays unchanged, and only
  * code that is known byte for byte is touched. Any problem gives the work back to the game.
  *
+ * POTOK=virge (default) or cpu: what runs the transitions.
  * VS3D_PHD=0 switches this off, VS3D_PHD=count leaves the drawing to the game and only counts. VS3D_PHD_LOG=FILE adds a line of numbers every 5 seconds.
  * VS3D_PHD_FREE=1 is for measurements: the game normally draws at most 30 pictures per second and
  * waits in between; with this it does not wait, and its clock runs wrongly.
  * VS3D_PHD_SHOT=N: every N pictures the game draws too, and both pictures are kept in the
- * directory VS3D_PHD_DIR: phd-NNNN-card.ppm and phd-NNNN-cpu.ppm. */
+ * directory VS3D_PHD_DIR: phd-NNNN-potok.ppm and phd-NNNN-cpu.ppm. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,8 @@ static const unsigned char copy_new[13] = { 0xe6, PORT_COPY, 0xeb, 0, 0xe8, 0x11
 
 static char *code, *data;	/* add an address of the file */
 static int ports, off = -1, shot, shot_every;
-static struct vs3d *card;
+static struct potok *potok;
+static const struct potok_executor *how;
 static struct phd *phd;
 static double last_list, last_search, since, spent, setup_time;
 static int count_only;
@@ -97,25 +99,25 @@ static void give_up(const char *why)
   error("vs3d: %s; the game draws by itself\n", why);
   memcpy(code + CODE_DRAW, draw_was, sizeof(draw_was));
   code[CODE_COPY + 3] = 0;
-  if (card) vs3d_close(card);
-  card = NULL;
+  if (potok) potok_close(potok);
+  potok = NULL;
   off = 1;
 }
 
 static void report(double t)
 {
-  struct vs3d_counters c;
+  struct potok_stats c;
   struct phd_stats n;
 
   if (t - since < 5) return;
-  vs3d_counters(card, &c);
+  potok_stats(potok, &c);
   phd_stats(phd, &n);
   if (logfile && n.frames) {
-    fprintf(logfile, "PHD %.1f pictures/s, %.2f ms each (%.2f setup, %.2f upload, %.2f submit, %.2f wait): %u polygons, %u triangles, %.2f screens, %u tiles, %u uploads, "
-            "%u unknown, %u with picture, %u%% too bright, %u of %u late\n", n.frames / (t - since),
-            spent * 1e3 / n.frames, setup_time * 1e3 / n.frames, c.upload_ns / 1e6 / n.frames,
-            c.submit_ns / 1e6 / n.frames, c.wait_ns / 1e6 / n.frames, n.polygons / n.frames, n.triangles / n.frames, c.pixels / n.frames / 76800,
-            n.tiles, c.uploads, n.unknown, n.pictures, n.corners ? 100 * n.bright / n.corners : 0, c.late, c.shown);
+    fprintf(logfile, "POTOK on %s: %.1f pictures/s, %.2f ms each (%.2f setup, %.2f upload, %.2f submit, %.2f wait): %u polygons, %u triangles, %.2f screens, %u tiles, %u uploads, "
+            "%u unknown, %u with picture, %u%% too bright, %u of %u late\n", how->name, n.frames / (t - since),
+            spent * 1e3 / n.frames, setup_time * 1e3 / n.frames, c.load_ns / 1e6 / n.frames,
+            c.give_ns / 1e6 / n.frames, c.wait_ns / 1e6 / n.frames, n.polygons / n.frames, n.triangles / n.frames, c.area / n.frames / 76800,
+            n.tiles, c.loads, n.unknown, n.pictures, n.corners ? 100 * n.bright / n.corners : 0, c.late, c.shown);
     fflush(logfile);
   }
   since = t;
@@ -146,7 +148,7 @@ static void ppm(const char *who, const unsigned char *pixels, int width, int hei
 
 static void list(void)
 {
-  static unsigned short image[VS3D_WIDTH * VS3D_HEIGHT];
+  static unsigned short image[POTOK_WIDTH * POTOK_HEIGHT];
   const unsigned char *screen = *(unsigned char **)(data + DATA_SCREEN);
   struct phd_scene s;
   double t = now();
@@ -185,25 +187,28 @@ static void list(void)
   s.left = at % s.width;
   s.top = at / s.width;
 
-  if (!card) {
+  if (!potok) {
+    struct potok_options o = { 0 };
+
     vs3d_out_release();
-    card = vs3d_open(vs3d_config_find("ALL+clock"));
-    if (!card) {
-      give_up("no card");
+    o.forms = 48;
+    o.screen = "/dev/fb0";
+    potok = potok_open(how, &o);
+    if (!potok) {
+      give_up("Potok does not start");
       return;
     }
-    vs3d_frame_limit(card, VS3D_TEX_SLOTS);
     if (phd) phd_close(phd);
     phd = phd_open();
     since = t;
   }
-  if (!phd || vs3d_begin(card) || phd_draw(phd, card, &s) || (t1 = now(), vs3d_end(card))) {
-    give_up("the card did not take the picture");
+  if (!phd || potok_begin(potok) || phd_draw(phd, potok, &s) || (t1 = now(), potok_commit(potok))) {
+    give_up("this transition is not possible");
     return;
   }
   setup_time += t1 - t;
   shot = shot_every && ++number % shot_every == 0;
-  if (shot && !vs3d_read(card, image)) ppm("card", (unsigned char *)image, VS3D_WIDTH, VS3D_HEIGHT, NULL);
+  if (shot && !potok_observe(potok, image)) ppm("potok", (unsigned char *)image, POTOK_WIDTH, POTOK_HEIGHT, NULL);
   if (!shot) *(int *)(data + DATA_COUNT) = 0;
   code[CODE_COPY + 3] = 5;	/* nothing to copy to the VGA memory */
   last_list = now();
@@ -268,6 +273,11 @@ int vs3d_phd_update(int graphics)
     s = getenv("VS3D_PHD");
     off = s && *s == '0';
     count_only = s && *s == 'c';
+    how = potok_find(getenv("POTOK"));
+    if (!how) {
+      error("vs3d: POTOK must be virge or cpu\n");
+      off = 1;
+    }
     s = getenv("VS3D_PHD_LOG");
     if (s) logfile = fopen(s, "a");
     s = getenv("VS3D_PHD_SHOT");
@@ -280,11 +290,11 @@ int vs3d_phd_update(int graphics)
     if (search()) hook();
     else code = NULL;
   }
-  if (!card) return 0;
+  if (!potok) return 0;
   if (graphics && t - last_list < 0.5) return 1;
   /* The game shows something else: a loading picture, or its end. */
-  vs3d_close(card);
-  card = NULL;
+  potok_close(potok);
+  potok = NULL;
   if (!graphics) code = NULL;	/* the next program may be another one */
   return 0;
 }
