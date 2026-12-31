@@ -1,0 +1,7 @@
+mask=7 best=16 states=105 union256=2647 bestISA=105 unionISA=216
+mask=15 best=79 states=609 union256=5486 bestISA=289 unionISA=582
+mask=23 best=16 states=353 union256=5371 bestISA=353 unionISA=720
+mask=39 best=67 states=353 union256=5371 bestISA=209 unionISA=432
+mask=63 best=79 states=1729 union256=11560 bestISA=801 unionISA=1586
+one selectable slot union256=8756 unionISA=1050
+bounded=1050
