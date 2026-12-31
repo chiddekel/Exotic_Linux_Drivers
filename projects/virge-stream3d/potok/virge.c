@@ -3,6 +3,7 @@
  * between the games and the card. */
 #include <stdlib.h>
 #include "potok.h"
+#include "relation.h"
 #include "../lib/vs3d.h"
 
 /* Points are given to the card library without copying them. */
@@ -16,8 +17,26 @@ struct kept {
 	int used, copied;	/* copied: by a transition that was committed */
 	int tile[TILES];
 };
+/* Derived forms are surfaces, computed by the 2D engine before the triangles with the shortest plan
+ * of potok/relation.c. Some laws need or gain from a bank with a function of A and B; it stays, so
+ * the next relation of the same forms finds it. */
+enum { BANKS = 2, STEPS = VS3D_MAX_OPS - (KEPT + 1) * TILES };
+struct bank {
+	int a, b, surface;	/* surface -1: this bank does not exist */
+	int holds;		/* function, REL_UNKNOWN: nothing useful */
+	unsigned used;
+};
+struct pending {
+	int dst, src;		/* forms */
+	unsigned char code;
+	struct potok_relation r;	/* for the pattern */
+};
 struct card {
 	struct vs3d *g;
+	struct bank bank[BANKS];
+	unsigned clock;
+	struct pending step[STEPS];
+	int steps;		/* not yet in a transition that was committed */
 	struct kept kept[KEPT];
 	int first;		/* no link of this transition was given yet */
 };
@@ -50,6 +69,7 @@ static void *open_card(const struct potok_options *o)
 		return NULL;
 	}
 	c->g = g;
+	c->bank[0].surface = c->bank[1].surface = -1;
 	vs3d_pace(g, o->retraces ? o->retraces : 1);
 	vs3d_frame_limit(g, o->forms ? o->forms : VS3D_FRAME_TEXTURES);
 	return c;
@@ -64,7 +84,103 @@ static void close_card(void *x)
 }
 
 static int form(void *x, const unsigned short *pixels) { return vs3d_texture(((struct card *)x)->g, pixels); }
-static void changed(void *x, int tex) { vs3d_texture_changed(((struct card *)x)->g, tex); }
+
+static void banks_forget(struct card *c, int f)
+{
+	int i;
+
+	for (i = 0; i < BANKS; i++)
+		if (c->bank[i].a == f || c->bank[i].b == f)
+			c->bank[i].holds = REL_UNKNOWN;
+}
+
+static void changed(void *x, int tex)
+{
+	vs3d_texture_changed(((struct card *)x)->g, tex);
+	banks_forget(x, tex);
+}
+
+static int derived(void *x) { return vs3d_surface(((struct card *)x)->g); }
+
+static struct bank *find_bank(struct card *c, int a, int b, int make)
+{
+	struct bank *k = &c->bank[0];
+	int i;
+
+	for (i = 0; i < BANKS; i++) {
+		if (c->bank[i].surface >= 0 && c->bank[i].a == a && c->bank[i].b == b)
+			return &c->bank[i];
+		if (c->bank[i].surface < 0 || (k->surface >= 0 && c->bank[i].used < k->used))
+			k = &c->bank[i];
+	}
+	if (!make || (k->surface < 0 && (k->surface = vs3d_surface(c->g)) < 0))
+		return NULL;
+	k->a = a;
+	k->b = b;
+	k->holds = REL_UNKNOWN;
+	return k;
+}
+
+static int relate(void *x, int f, const struct potok_relation *r)
+{
+	struct card *c = x;
+	struct bank *k = find_bank(c, r->a, r->b, 0);
+	struct relation_plan p;
+	int i, in[5], bank = 0;
+
+	relation_compile(r->law, k ? k->holds : REL_UNKNOWN, r->a >= 0 && r->b >= 0, &p);
+	for (i = 0; i < p.steps; i++)
+		bank |= p.step[i].dst == REL_C || p.step[i].src == REL_C;
+	if (bank && !k && !(k = find_bank(c, r->a, r->b, 1)))
+		relation_compile(r->law, REL_UNKNOWN, bank = 0, &p);	/* no room for it */
+	if (relation_verify(&p) || c->steps + p.steps > STEPS)
+		return -1;
+	/* An input that the law does not use can be anything; the result itself always exists. */
+	in[REL_A] = r->a < 0 ? f : r->a;
+	in[REL_B] = r->b < 0 ? f : r->b;
+	in[REL_D] = r->d < 0 ? f : r->d;
+	in[REL_C] = bank ? k->surface : f;
+	in[REL_X] = f;
+	for (i = 0; i < p.steps; i++) {
+		struct pending *s = &c->step[c->steps++];
+
+		s->dst = in[p.step[i].dst];
+		s->src = in[p.step[i].src];
+		s->code = p.step[i].code;
+		s->r = *r;
+	}
+	banks_forget(c, f);
+	if (bank) {
+		k->holds = p.after;
+		k->used = ++c->clock;
+	}
+	return 0;
+}
+
+static int give_steps(struct card *c)
+{
+	int i, bad = 0;
+
+	for (i = 0; i < c->steps && !bad; i++) {
+		const struct pending *s = &c->step[i];
+		const unsigned char *row = s->r.pattern;
+		struct vs3d_op o = { 0 };
+		int dst = vs3d_slot(c->g, s->dst), src = vs3d_slot(c->g, s->src);
+
+		if (dst < 0 || src < 0)
+			return -1;
+		o.dst = dst;
+		o.src = src;
+		o.rop = s->code;
+		o.w = o.h = POTOK_SIDE;
+		o.pattern[0] = row[0] | row[1] << 8 | row[2] << 16 | (unsigned)row[3] << 24;
+		o.pattern[1] = row[4] | row[5] << 8 | row[6] << 16 | (unsigned)row[7] << 24;
+		o.fg = s->r.one;
+		o.bg = s->r.zero;
+		bad = vs3d_op(c->g, &o);
+	}
+	return bad;
+}
 
 static void forget(void *x, int kept)
 {
@@ -110,7 +226,7 @@ static int begin(void *x)
 		for (i = 0; i < TILES && !bad && c->kept[k].used && !c->kept[k].copied; i++)
 			bad = copy(c, vs3d_slot(c->g, c->kept[k].tile[i]), VS3D_PREVIOUS, 0, 0,
 				   i % 3 * POTOK_SIDE, i / 3 * POTOK_SIDE, i);
-	return bad;
+	return bad || give_steps(c) ? -1 : 0;
 }
 
 static int recall(struct card *c, const struct potok_link *l)
@@ -186,6 +302,7 @@ static int commit(void *x)
 		return -1;
 	for (k = 0; k < KEPT; k++)
 		c->kept[k].copied = 1;
+	c->steps = 0;
 	return 0;
 }
 
@@ -206,5 +323,5 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_virge = {
-	"virge", open_card, close_card, form, changed, keep, forget, begin, links, commit, observe, stats
+	"virge", open_card, close_card, form, changed, derived, relate, keep, forget, begin, links, commit, observe, stats
 };

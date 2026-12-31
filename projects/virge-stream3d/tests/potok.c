@@ -5,8 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../engine/phd.h"
-#include "card.h"
 
+#ifdef __i386__		/* the guest, with the driver */
+enum { ROUNDS = 6, DITHER = 1 };	/* the card adds up to one step; tests/plans.c compares exactly */
+static const unsigned card_rejected;
+#else
+enum { ROUNDS = 60, DITHER = 0 };
+#include "card.h"
+#endif
 enum { PIXELS = POTOK_WIDTH * POTOK_HEIGHT };
 static unsigned short a[PIXELS], b[PIXELS];
 static int passed, failed;
@@ -243,6 +249,95 @@ static void test_list(const char *save)
 	result(!bad && n.unknown == 1, "an unknown record is counted, not drawn");
 }
 
+/* --- Derived forms: every bit must be right, so the pictures of both executors are equal */
+
+static unsigned short input[3][POTOK_SIDE * POTOK_SIDE];
+
+static void quad(struct potok *p, int law, int form, int left, int top)
+{
+	static const int corner[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+	int i, k;
+
+	for (i = 0; i < 2; i++) {
+		struct potok_link *l = potok_link(p, law, form);
+
+		for (k = 0; k < 3; k++) {
+			int q = corner[i][k], u = q == 1 || q == 2 ? POTOK_SIDE : 0, v = q >= 2 ? POTOK_SIDE : 0;
+			struct potok_point at = { left + u, top + v, u, v, 255, 255, 255 };
+
+			l->p[k] = at;
+		}
+	}
+}
+
+static int relations(const struct potok_executor *how, int round, unsigned short *out, struct potok_stats *n)
+{
+	struct potok *p = potok_open(how, NULL);
+	int form[3], made[4], i, k, bad = 0;
+
+	if (!p)
+		return -1;
+	seed = 100 + round;
+	for (i = 0; i < 3; i++) {
+		for (k = 0; k < POTOK_SIDE * POTOK_SIDE; k++)
+			input[i][k] = (int)any(0, 65535.9);
+		form[i] = potok_form(p, input[i]);
+	}
+	for (i = 0; i < 4; i++)
+		made[i] = potok_derived(p);
+	for (k = 0; k < 3 && !bad; k++) {
+		if (k) {
+			input[k][(int)any(0, 16383)] ^= 0x7fff;
+			potok_changed(p, form[k]);
+		}
+		for (i = 0; i < 4; i++) {
+			struct potok_relation r = { 0 };
+
+			r.law = (int)any(0, 65535.9);
+			r.a = form[0], r.b = form[1], r.d = form[2];
+			if (i == 3)		/* a form derived from derived ones */
+				r.a = made[0], r.d = made[1];
+			if (i == 2 && k == 2)
+				r.law = 0x3c3c, r.d = -1;
+			r.pattern[0] = round, r.pattern[3] = 0x5a, r.pattern[6] = 0xf1;
+			r.one = 0x7c1f + round * 99, r.zero = 0x83e0;
+			bad |= potok_relate(p, made[i], &r) || potok_relate(p, made[i], &r);
+		}
+		bad |= potok_begin(p);
+		cover(p, 80, 160, 240);
+		quad(p, POTOK_FORM, made[0], 0, 0);
+		quad(p, POTOK_FORM, made[1], 128, 0);
+		quad(p, POTOK_FORM, made[2], 0, 112);
+		quad(p, POTOK_FORM, made[3], 150, 100);	/* no light: that would round */
+		bad |= potok_commit(p);
+	}
+	bad |= potok_observe(p, out);
+	potok_stats(p, n);
+	potok_close(p);
+	return bad;
+}
+
+static void test_relations(void)
+{
+	struct potok_stats n, m;
+	struct potok *p = potok_open(&potok_virge, NULL);
+	struct potok_relation r = { 0x6a6a, -1, 0, 0 };
+	char what[100];
+	int i, worst = 0, d, form = potok_form(p, input[0]), made = potok_derived(p);
+
+	result(potok_relate(p, form, &r) < 0 && potok_relate(p, made, &r) < 0, "a relation without a form that it needs");
+	r.a = made;
+	result(potok_relate(p, made, &r) < 0, "a form cannot follow from itself");
+	potok_close(p);
+	for (i = 0; i < ROUNDS && worst >= 0; i++) {
+		d = relations(&potok_virge, i, a, &n) || relations(&potok_cpu, i, b, &m) ? -1 : differ(DITHER);
+		worst = d < 0 ? -1 : d > worst ? d : worst;
+	}
+	sprintf(what, "%d x 12 random relations: %d pixels differ", i, worst);
+	result(!worst, what);
+	result(n.relations == 12 && n.kept_up == 12, "a relation without changes is not computed again");
+}
+
 /* --- A state that is kept, and is below later ones */
 
 static int kept(const struct potok_executor *how, int light, int first, unsigned short *out)
@@ -291,7 +386,7 @@ static void test_kept(void)
 	int i, n;
 
 	for (i = 0; i < 4; i++) {
-		n = kept(&potok_virge, light[i], i != 1, a) || kept(&potok_cpu, light[i], i != 1, b) ? -1 : differ(1);
+		n = kept(&potok_virge, light[i], i != 1, a) || kept(&potok_cpu, light[i], i != 1, b) ? -1 : differ(1 + DITHER);
 		sprintf(what, "a kept state with light %d%s: %d pixels differ", light[i], i == 1 ? ", not first" : "", n);
 		result(n >= 0 && n < PIXELS / 200, what);
 	}
@@ -329,6 +424,7 @@ int main(int argc, char **argv)
 	test_laws();
 	test_list(argc > 1 ? argv[1] : NULL);
 	test_kept();
+	test_relations();
 	test_mistakes();
 	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);
 	return failed != 0;

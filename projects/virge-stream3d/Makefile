@@ -7,16 +7,18 @@ VIRGE_EMULATOR_DIR ?= $(abspath ../../../emulator)
 COMMIT = $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 IMAGE = virge-build
 PODMAN = podman run --rm --platform linux/386 --security-opt label=disable -v $(CURDIR):/p -w /p $(IMAGE)
-GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potok build/gameprobe
+GUEST = build/vs3d-triangle build/vs3d-corridor build/vs3d-bench build/vs3d-probe build/vs3d-test build/vs3d-fbtest build/vs3d-streamtest build/vs3d-restore build/vs3d-walk build/vs3d-widetest build/vs3d-relatetest build/vs3d-potoktest build/vs3d-planstest build/vs3d-potok build/gameprobe
 LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
 .PHONY: FORCE check layers guest dosbox dosemu tombraider in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
 
-check: layers build/potok build/relate build/host build/world build/view build/ptk build/level01.v3d
+check: layers build/potok build/relate build/relcompile build/plans build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
 	./build/potok build/potok
+	./build/relcompile --check
+	./build/plans
 	./build/relate ALL+clock 60 2>/dev/null
 	./build/relate BASE 60 2>/dev/null
 	./build/world build/level01.v3d
@@ -25,17 +27,26 @@ check: layers build/potok build/relate build/host build/world build/view build/p
 	python3 tools/report.py --self-test
 
 # Games and engines know Potok only, never the card.
-OVER_POTOK = engine/phd.c engine/phd.h potok/potok.c potok/potok.h potok/cpu.c
+OVER_POTOK = engine/phd.c engine/phd.h potok/potok.c potok/potok.h potok/cpu.c potok/relation.c potok/relation.h
 layers:
 	@! grep -nE 'vs3d\.h|setup\.h|vs3d_[a-z_]+ *\(' $(OVER_POTOK) || { echo "these files must use potok.h, not the card" >&2; exit 1; }
 
-POTOK = potok/potok.c potok/virge.c potok/cpu.c
+POTOK = potok/potok.c potok/virge.c potok/cpu.c potok/relation.c
 # lib/vs3d.c with the software card of tests/card.c instead of /dev/vs3d
 build/card.o: lib/vs3d.c $(HDR)
 	@mkdir -p build
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -Dopen=card_open -Dioctl=card_ioctl -c -o $@ lib/vs3d.c
 build/potok: tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -no-pie -o $@ tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c -lm
+
+# Ready plans of the prototypes on the driver of this project
+OLD = prototypes/potok-v0.27
+build/plans: tests/plans.c tests/card.c tests/model.c build/card.o potok/relation.c lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -Wno-unused-function -I$(OLD) -o $@ tests/plans.c tests/card.c tests/model.c build/card.o potok/relation.c lib/setup.c lib/config.c driver/vs3d_core.c -lm
+
+build/relcompile: tools/relcompile.c potok/relation.c $(HDR)
+	@mkdir -p build
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -o $@ tools/relcompile.c potok/relation.c
 
 # The same test runs in the guest with the driver, as vs3d-relatetest.
 build/relate: tests/relate.c tests/card.c tests/model.c build/card.o lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
@@ -122,6 +133,10 @@ build/vs3d-potok: demos/potok.c engine/ptk.c $(LIB) $(HDR)
 	$(GCC) -o $@ demos/potok.c engine/ptk.c $(LIB) -lm -lrt
 build/vs3d-widetest: tests/wide.c demos/scene.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/wide.c demos/scene.c $(LIB) -lm -lrt
+build/vs3d-potoktest: tests/potok.c engine/phd.c $(POTOK) $(LIB) $(HDR)
+	$(GCC) -o $@ tests/potok.c engine/phd.c $(POTOK) $(LIB) -lm -lrt
+build/vs3d-planstest: tests/plans.c potok/relation.c $(LIB) $(HDR)
+	$(GCC) -Wno-unused-function -I$(OLD) -o $@ tests/plans.c potok/relation.c $(LIB) -lm -lrt
 build/vs3d-relatetest: tests/relate.c $(LIB) $(HDR)
 	$(GCC) -o $@ tests/relate.c $(LIB) -lm -lrt
 build/gameprobe: bench/gameprobe.c
@@ -149,7 +164,7 @@ tombraider: guest emulator-dir
 	VIRGE_TEST_QPA=$${VIRGE_TEST_QPA:-xcb} $(VIRGE_EMULATOR_DIR)/run-test.sh --games --time 86400 build/tombraider "sh ./tombraider.sh"
 
 relatetest: guest emulator-dir
-	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-relatetest ALL+clock 200 && ./vs3d-relatetest BASE 5"
+	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-relatetest ALL+clock 200 && ./vs3d-relatetest BASE 5 && ./vs3d-planstest && ./vs3d-potoktest"
 widetest: guest emulator-dir
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-widetest"
 	$(VIRGE_EMULATOR_DIR)/run-test.sh --slow 32 build "./vs3d-widetest"

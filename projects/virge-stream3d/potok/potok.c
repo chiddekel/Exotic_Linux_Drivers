@@ -5,11 +5,19 @@
 
 enum { BATCH = 16 };	/* fits into the first cache of a Pentium */
 
+struct made {		/* a derived form, and from which versions of the others it was computed */
+	int derived, valid;
+	struct potok_relation r;
+	unsigned a, b, d;
+};
+
 struct potok {
 	const struct potok_executor *how;
 	void *x;
 	int n, forms, failed, state;	/* state: there is one */
-	unsigned steps, links;
+	unsigned steps, links, relations, kept_up;
+	unsigned version[POTOK_FORMS];
+	struct made made[POTOK_FORMS];
 	struct potok_link batch[BATCH];
 };
 
@@ -48,7 +56,65 @@ int potok_form(struct potok *p, const unsigned short *pixels)
 	return form;
 }
 
-void potok_changed(struct potok *p, int form) { p->how->changed(p->x, form); }
+void potok_changed(struct potok *p, int form)
+{
+	p->version[form]++;
+	p->how->changed(p->x, form);
+}
+
+int potok_derived(struct potok *p)
+{
+	int form = p->how->derived(p->x);
+
+	if (form >= p->forms)
+		p->forms = form + 1;
+	if (form >= 0) {
+		p->made[form].derived = 1;
+		p->made[form].valid = 0;
+	}
+	return form;
+}
+
+/* 1: the law depends on the input whose bit in the index is `bit`. */
+static int depends(unsigned law, int bit)
+{
+	int i;
+
+	for (i = 0; i < 16; i++)
+		if ((law >> i ^ law >> (i ^ bit)) & 1)
+			return 1;
+	return 0;
+}
+
+int potok_relate(struct potok *p, int form, const struct potok_relation *r)
+{
+	const int input[3] = { r->a, r->b, r->d };
+	unsigned version[3];
+	struct made *m;
+	int i;
+
+	if (form < 0 || form >= p->forms || !p->made[form].derived || r->law > 0xffff)
+		return -1;
+	for (i = 0; i < 3; i++) {
+		if (input[i] >= p->forms || input[i] == form || (input[i] < 0 && depends(r->law, 4 >> i)))
+			return -1;
+		version[i] = input[i] < 0 ? 0 : p->version[input[i]];
+	}
+	m = &p->made[form];
+	if (m->valid && !memcmp(&m->r, r, sizeof(*r)) && m->a == version[0] && m->b == version[1] && m->d == version[2]) {
+		p->kept_up++;
+		return 0;
+	}
+	m->valid = 0;
+	if (p->how->relate(p->x, form, r))
+		return -1;
+	m->r = *r;
+	m->a = version[0], m->b = version[1], m->d = version[2];
+	m->valid = 1;
+	p->version[form]++;
+	p->relations++;
+	return 0;
+}
 
 static void give(struct potok *p)
 {
@@ -102,5 +168,7 @@ void potok_stats(struct potok *p, struct potok_stats *out)
 	p->how->stats(p->x, out);
 	out->steps = p->steps;
 	out->links = p->links;
-	p->steps = p->links = 0;
+	out->relations = p->relations;
+	out->kept_up = p->kept_up;
+	p->steps = p->links = p->relations = p->kept_up = 0;
 }

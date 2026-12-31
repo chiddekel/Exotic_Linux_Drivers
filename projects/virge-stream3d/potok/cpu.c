@@ -12,10 +12,13 @@
 #include <unistd.h>
 #include "potok.h"
 
-enum { FORMS = 512, KEPT = 2, W = POTOK_WIDTH, H = POTOK_HEIGHT };
+enum { FORMS = POTOK_FORMS, KEPT = 2, PENDING = 64, W = POTOK_WIDTH, H = POTOK_HEIGHT };
 
 struct cpu {
 	const unsigned short *form[FORMS];
+	unsigned short *own[FORMS];	/* of derived ones */
+	struct { int form; struct potok_relation r; } pending[PENDING];
+	int pendings;
 	int forms;
 	double area;
 	unsigned short state[2][W * H];
@@ -57,7 +60,10 @@ static void *open_cpu(const struct potok_options *o)
 static void close_cpu(void *x)
 {
 	struct cpu *c = x;
+	int i;
 
+	for (i = 0; i < c->forms; i++)
+		free(c->own[i]);
 	if (c->fb)
 		munmap(c->fb, c->bytes);
 	if (c->fd >= 0)
@@ -76,7 +82,59 @@ static int form(void *x, const unsigned short *pixels)
 }
 
 static void changed(void *x, int f) { (void)x, (void)f; }
-static int begin(void *x) { (void)x; return 0; }
+
+static int derived(void *x)
+{
+	struct cpu *c = x;
+	int i = form(x, NULL);
+
+	if (i < 0)
+		return -1;
+	c->own[i] = calloc(POTOK_SIDE * POTOK_SIDE, 2);
+	c->form[i] = c->own[i];
+	return c->own[i] ? i : -1;
+}
+
+static int relate(void *x, int f, const struct potok_relation *r)
+{
+	struct cpu *c = x;
+
+	if (c->pendings == PENDING)
+		return -1;
+	c->pending[c->pendings].form = f;
+	c->pending[c->pendings++].r = *r;
+	return 0;
+}
+
+static void compute(struct cpu *c, unsigned short *to, const struct potok_relation *r)
+{
+	const unsigned short *a = r->a < 0 ? to : c->form[r->a], *b = r->b < 0 ? to : c->form[r->b],
+			     *d = r->d < 0 ? to : c->form[r->d];
+	int i, k;
+
+	for (i = 0; i < POTOK_SIDE * POTOK_SIDE; i++) {
+		unsigned p = r->pattern[i / POTOK_SIDE & 7] >> (7 - (i & 7)) & 1 ? r->one : r->zero, out = 0;
+		unsigned in[4] = { d[i], b[i], a[i], p };
+
+		for (k = 0; k < 16; k++) {
+			unsigned at = (in[3] >> k & 1) << 3 | (in[2] >> k & 1) << 2 | (in[1] >> k & 1) << 1 | (in[0] >> k & 1);
+
+			out |= (r->law >> at & 1) << k;
+		}
+		to[i] = out;
+	}
+}
+
+static int begin(void *x)
+{
+	struct cpu *c = x;
+	int i;
+
+	for (i = 0; i < c->pendings; i++)
+		compute(c, c->own[c->pending[i].form], &c->pending[i].r);
+	c->pendings = 0;
+	return 0;
+}
 
 static int keep(void *x)
 {
@@ -269,5 +327,5 @@ static void stats(void *x, struct potok_stats *out)
 }
 
 const struct potok_executor potok_cpu = {
-	"cpu", open_cpu, close_cpu, form, changed, keep, forget, begin, links, commit, observe, stats
+	"cpu", open_cpu, close_cpu, form, changed, derived, relate, keep, forget, begin, links, commit, observe, stats
 };

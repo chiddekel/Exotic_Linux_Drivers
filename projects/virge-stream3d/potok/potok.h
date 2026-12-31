@@ -23,6 +23,17 @@
 #define POTOK_HEIGHT 240
 #define POTOK_SIDE 128		/* of a form */
 
+#define POTOK_FORMS 512
+
+/* What a derived form is: every bit of it depends on the same bit of the pattern P and of up to three
+ * other forms. bit (P << 3 | A << 2 | B << 1 | D) of `law` is the result. */
+struct potok_relation {
+	unsigned law;		/* 16 bits; 0xff00 is P, 0xf0f0 is A, 0xcccc is B, 0xaaaa is D */
+	int a, b, d;		/* forms, none of them the derived one; -1: the law does not use it */
+	unsigned char pattern[8];	/* rows of 8 texels, the highest bit left; repeats */
+	unsigned short one, zero;	/* P where the bit is 1, and where it is 0 */
+};
+
 enum {	/* laws of a triangle */
 	POTOK_COLOR,		/* colours of the corners */
 	POTOK_FORM,		/* the form as it is */
@@ -53,6 +64,7 @@ struct potok_options {		/* 0: the default */
 
 struct potok_stats {		/* since the last call */
 	unsigned steps, links, loads;	/* loads: forms that had to be carried to the executor */
+	unsigned relations, kept_up;	/* computed; and those that had not changed */
 	unsigned shown, late;
 	double area;		/* pixels of all links */
 	double load_ns, give_ns, wait_ns;
@@ -64,6 +76,8 @@ struct potok_executor {
 	void (*close)(void *x);
 	int (*form)(void *x, const unsigned short *pixels);
 	void (*changed)(void *x, int form);
+	int (*derived)(void *x);
+	int (*relate)(void *x, int form, const struct potok_relation *r);
 	int (*keep)(void *x);
 	void (*forget)(void *x, int kept);
 	int (*begin)(void *x);
@@ -84,6 +98,12 @@ void potok_close(struct potok *p);
  * or before the first link of this transition that uses them. */
 int potok_form(struct potok *p, const unsigned short *pixels);
 void potok_changed(struct potok *p, int form);
+
+/* A form that follows from others, without pixels of the caller. potok_relate() says how, before
+ * potok_begin(); it is computed there, only if the relation or one of its forms has changed. In
+ * one transition the relations follow each other in the order of the calls. */
+int potok_derived(struct potok *p);
+int potok_relate(struct potok *p, int form, const struct potok_relation *r);
 
 /* The last state, for POTOK_RECALL in later transitions; before potok_begin(). -1: no state yet, or
  * no room. The executor may have little room for such states: forget them early. */
