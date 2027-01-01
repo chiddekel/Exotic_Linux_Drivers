@@ -12,7 +12,7 @@ on an S3 ViRGE: a 3D card of the mid-1990s with 2 MiB of memory.
 ![Video memory: 2 MiB](https://img.shields.io/badge/video%20memory-2%20MiB-d29922)
 ![Tested in 86Box only](https://img.shields.io/badge/tested-86Box%20only-orange)
 
-[Idea](#the-idea) · [Up: games](#up-the-games) · [Potok](#the-middle-potok) · [Down: hardware](#down-the-hardware) · [Try it](#try-it) · [Documents](#documents)
+[Idea](#the-idea) · [Up: games](#up-the-games) · [Potok](#the-middle-potok) · [Down: hardware](#down-the-hardware) · [Try it](#try-it) · [Install](#install-on-a-real-debian) · [Documents](#documents)
 
 <img src="docs/img/level.png" alt="Four pictures of the playable level: brick corridors in different colours, and crystals to collect">
 
@@ -139,20 +139,126 @@ make walktest      # the level plays itself
 make tombraider    # also: descent2, velocity, whiplash; with your own copies of the games
 ```
 
-On a machine with the card, as root:
-
-```sh
-modprobe svgalib && insmod ./vs3d.ko
-./vs3d-walk level01.v3d    # arrows to walk, Esc to leave
-```
+## Install on a real Debian
 
 > [!WARNING]
 > **Nobody has run this on a real card yet.** Everything above was seen in a patched 86Box, which does not
-> model the time of PCI transfers and drawing. The driver sets a video mode and writes registers: use a
-> test machine, and read [the checklist](docs/real-hardware.md) first.
+> model the time of PCI transfers and drawing. The driver sets a video mode and writes registers. Use a
+> test machine without important data, and have a second way in: a serial console or SSH.
 
-Do you own a ViRGE 86C325 (`lspci -nn` shows `5333:5631`)? A report from a real card is the most useful
-contribution there is.
+### What you need
+
+| Part | Required |
+|---|---|
+| Card | S3 ViRGE **86C325**, PCI, 2 MiB. The DX, GX and VX are not supported |
+| Processor | Pentium or later, 32-bit Debian |
+| System | **Debian 7 (wheezy), i386**, kernel `3.2.0-4-486`. Newer kernels are not supported |
+| Memory | 64 MiB is what was tested in the emulator |
+| Monitor | 31.5 kHz, 60 Hz: any VGA monitor |
+| BIOS | "Assign IRQ for VGA" switched on |
+
+Check the card and the kernel first. Without this line for the card, stop here:
+
+```sh
+lspci -nn | grep 5333:5631
+uname -r                       # 3.2.0-4-486
+```
+
+### 1. Debian 7
+
+Install from the [archived i386 CD](https://cdimage.debian.org/mirror/cdimage/archive/7.11.0/i386/iso-cd/)
+(`debian-7.11.0-i386-netinst.iso`), without a desktop. The normal mirrors no longer carry this version, so
+point `apt` to the archive. As root:
+
+```sh
+cat > /etc/apt/sources.list <<'EOF'
+deb http://archive.debian.org/debian wheezy main contrib
+deb http://archive.debian.org/debian-security wheezy/updates main
+EOF
+echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+apt-get update
+apt-get install linux-image-3.2.0-4-486 linux-headers-3.2.0-4-486 gcc make libc6-dev pciutils
+```
+
+Reboot into that kernel if `uname -r` shows another one. Debian 7 gets no security updates: keep the
+machine off the open internet.
+
+### 2. Build
+
+Get the sources on a newer computer, because the old system may not reach GitHub, and copy
+`projects/virge-stream3d` over. Then choose one way:
+
+```sh
+make in-guest-env build/level01.v3d    # on the Debian 7 machine; slow on a Pentium
+make guest                             # or on a newer Linux with podman
+```
+
+After `make guest`, copy the directory again, now with `build/` in it.
+
+### 3. Install
+
+As root, in the same directory:
+
+```sh
+make install        # its last step, depmod, takes some minutes on a Pentium
+```
+
+| What | Where |
+|---|---|
+| `vs3d.ko` | `/lib/modules/3.2.0-4-486/extra/` |
+| `vs3d-walk`, `vs3d-triangle`, `vs3d-test` and the other programs | `/usr/local/bin/` |
+| the level | `/usr/local/share/vs3d/level01.v3d` |
+| `blacklist s3fb`, `blacklist vs3d` | `/etc/modprobe.d/vs3d-blacklist.conf` |
+
+The second blacklist line is there for your safety: Linux does not load the driver only because it finds
+the card, so a first start that hangs does not come back with each boot. Also remove any `vga=` option from
+the boot loader.
+
+### 4. First start
+
+Stop at the first step that fails, and keep the output of `dmesg`:
+
+```sh
+modprobe vs3d && dmesg | grep vs3d     # "S3 ViRGE rev ..., BAR 0 at ..., IRQ ..."
+vs3d-triangle 3 triangle.ppm           # two triangles for 3 seconds, then text again
+(cd build && ./vs3d-test --quick .)    # must end with fail=0
+vs3d-walk /usr/local/share/vs3d/level01.v3d    # arrows to walk, Esc to leave
+```
+
+If the screen stays in graphics mode, type `vs3d-restore` blind or over the second console. The full
+order of tests and measurements is in [docs/real-hardware.md](docs/real-hardware.md).
+
+### 5. Start it with the machine
+
+Only after everything above worked:
+
+```sh
+echo vs3d >> /etc/modules
+```
+
+To get the text console and X on the card through `/dev/fb0` as well:
+
+```sh
+echo 'options vs3d fb=1 mode=800x600-16@60' > /etc/modprobe.d/vs3d.conf
+```
+
+### If something goes wrong
+
+| Message in `dmesg` | What to do |
+|---|---|
+| `no usable S3 ViRGE 86C325` | another chip, or an earlier line says why |
+| `BAR 0 is in use` | `rmmod s3fb`, and no `vga=` boot option |
+| `no aligned 64 KiB for the DMA ring` | memory is fragmented: load the driver at boot (step 5) |
+| `no interrupt` | only a warning; switch on "Assign IRQ for VGA" in the BIOS |
+| `Unknown symbol save_vga` | use `modprobe vs3d`, or load `svgalib` before `insmod` |
+
+More in [docs/errors.md](docs/errors.md). To remove everything: delete `vs3d` from `/etc/modules` and
+`/etc/modprobe.d/vs3d.conf` if you made it, reboot, and run `make uninstall`.
+
+**DOS games** need DOSEMU 1.4 from Debian (`contrib`) and our plugin, built with `make dosemu` on the newer
+computer. [`dosemu/game.sh`](dosemu/game.sh) shows how a game is started.
+
+Do you own a ViRGE 86C325? A report from a real card is the most useful contribution there is.
 
 ## Documents
 

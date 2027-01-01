@@ -12,7 +12,7 @@ LIB = lib/setup.c lib/vs3d.c lib/config.c
 HDR = $(wildcard potok/*.h lib/*.h driver/*.h demos/*.h engine/*.h tests/*.h)
 GCC = $(CC) -std=gnu99 $(CFLAGS) $(WARN) -march=i586 -static
 
-.PHONY: FORCE check layers guest dosbox dosemu tombraider descent2 velocity whiplash in-guest-env emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
+.PHONY: FORCE check layers guest dosbox dosemu tombraider descent2 velocity whiplash in-guest-env install uninstall emulator-dir triangle fbtest streamtest widetest relatetest potoktest walktest autotest soak clean
 
 check: layers build/spans build/potok build/relate build/relcompile build/plans build/host build/world build/view build/ptk build/level01.v3d
 	./build/host build/triangle.ppm
@@ -92,9 +92,33 @@ guest: build/level01.v3d
 	@podman image exists $(IMAGE) || podman build -q --platform linux/386 -t $(IMAGE) build-env
 	$(PODMAN) make -s in-guest-env COMMIT=$(COMMIT)
 
+# Also directly on a Debian 7 with gcc, make and the kernel headers.
+build:
+	@mkdir -p build
+$(GUEST): | build
 in-guest-env: $(GUEST)
 	@$(MAKE) -s -C $(KDIR) M=$(CURDIR)/driver modules
 	@cp driver/vs3d.ko build/
+
+# On the machine with the card, as root, after "make in-guest-env" there or "make guest" elsewhere.
+# The module is never loaded because the card was found: a first start that hangs must not come back
+# with each boot. "modprobe vs3d" and a line in /etc/modules still work.
+KVER ?= 3.2.0-4-486
+PREFIX ?= /usr/local
+MODDIR = $(DESTDIR)/lib/modules/$(KVER)/extra
+install:
+	@[ -f build/vs3d.ko ] && [ -f build/vs3d-walk ] && [ -f build/level01.v3d ] || { echo "build first: make in-guest-env build/level01.v3d" >&2; exit 1; }
+	install -d $(MODDIR) $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/vs3d $(DESTDIR)/etc/modprobe.d
+	install -m 644 build/vs3d.ko $(MODDIR)/
+	install -m 755 $(filter build/vs3d-%,$(GUEST)) $(DESTDIR)$(PREFIX)/bin/
+	install -m 644 build/level01.v3d $(DESTDIR)$(PREFIX)/share/vs3d/
+	printf '%s\n' 'blacklist s3fb' 'blacklist vs3d' > $(DESTDIR)/etc/modprobe.d/vs3d-blacklist.conf
+	[ -n "$(DESTDIR)" ] || depmod $(KVER)
+
+uninstall:
+	rm -f $(MODDIR)/vs3d.ko $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(notdir $(filter build/vs3d-%,$(GUEST)))) \
+	  $(DESTDIR)$(PREFIX)/share/vs3d/level01.v3d $(DESTDIR)/etc/modprobe.d/vs3d-blacklist.conf
+	[ -n "$(DESTDIR)" ] || depmod $(KVER)
 
 # DOSBox 0.74 with a ViRGE whose 3D engine is the card (needs the network once).
 DOSBOX_SHA = 13f74916e2d4002bad1978e55727f302ff6df3d9be2f9b0e271501bd0a938e05

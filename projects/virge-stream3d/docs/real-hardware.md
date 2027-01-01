@@ -3,20 +3,22 @@
 **Nothing here has been tried on a real card yet.** The driver writes registers and sets a video
 mode. Use a test machine without important data, and a second way in (serial console or network).
 
+To install Debian 7 and the driver, see the [README](../README.md#install-on-a-real-debian).
+
 ## Before
 
 1. The chip must say **86C325**, and `lspci -nn` must show `5333:5631`. The driver accepts
    nothing else. 2 MB of memory.
 2. 32-bit x86 Linux with kernel 3.2 and its headers, for example Debian 7 with `linux-image-3.2.0-4-486`.
 3. BIOS: "Assign IRQ for VGA" on.
-4. No `vga=` boot option. `echo blacklist s3fb > /etc/modprobe.d/virge.conf`, then reboot.
+4. No `vga=` boot option. `make install` blacklists `s3fb`; reboot after it.
 5. `cat /proc/iomem`: no driver name inside the memory range of the card.
 6. Serial console, so that messages survive a hang: boot option `console=ttyS0,115200 console=tty0`.
 7. The monitor must accept 31.5 kHz / 60 Hz (320x240 with doubled lines, 640x480 timing).
 
 ## Order
 
-Copy `build/` to the machine. Stop at the first step that fails, and keep `dmesg`.
+Work in a copy of `build/`. Stop at the first step that fails, and keep `dmesg`.
 
 ```sh
 modprobe svgalib && insmod ./vs3d.ko && dmesg | tail -3
