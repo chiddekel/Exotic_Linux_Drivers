@@ -1,0 +1,30 @@
+name: ViRGE Potok regression and CPU benchmark
+on:
+  push:
+    branches: ['virge-stream3d/vi1.1-rop3']
+    paths: ['projects/virge-stream3d/**', '.github/workflows/virge-vi12.yml']
+permissions:
+  contents: read
+jobs:
+  potok:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: projects/virge-stream3d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Software card and CPU regression
+        run: |
+          make build/potok
+          ./build/potok
+      - name: Host palette and background A/B
+        run: bash bench/vi12.sh
+      - name: i586 code on the runner CPU (not game FPS)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-multilib
+          I586=1 bash bench/vi12.sh
