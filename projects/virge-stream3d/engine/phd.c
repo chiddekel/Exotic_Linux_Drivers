@@ -19,8 +19,11 @@ struct tile {
 
 struct phd {
 	struct tile tile[TILES], back[BACKS];
+	unsigned short background[256];
 	unsigned short color[256];	/* of the palette, for textures */
-	unsigned char palette[768];
+	unsigned char palette[768], shown[768];
+	int have_fade;
+	unsigned full[3];
 	const unsigned char *page[PHD_PAGES];
 	double r, g, b;			/* the palette on the screen divided by that of the level */
 	double sx, sy, ox, oy;
@@ -102,20 +105,36 @@ static unsigned rgb(const unsigned char *c)
 static void look_at_palette(struct phd *p)
 {
 	const struct phd_scene *s = p->s;
-	unsigned now[3] = { 0 }, full[3] = { 0 }, i, k = 0;
+	unsigned now[3] = { 0 }, *full = p->full, i;
 
-	if (memcmp(p->palette, s->palette, 768) || memcmp(p->page, s->page, sizeof(p->page))) {
+	int changed = memcmp(p->palette, s->palette, 768);
+	if (!p->have_fade || changed)
+		for (i = 0; i < 256; i++)
+			p->background[i] = 0x8000 | rgb(s->palette + 3 * i);
+	if (changed || memcmp(p->page, s->page, sizeof(p->page))) {
 		memcpy(p->palette, s->palette, 768);
 		memcpy(p->page, s->page, sizeof(p->page));
 		/* Colour 0 is the hole in textures with holes, and black in the others. */
 		for (i = 0; i < 256; i++)
 			p->color[i] = rgb(s->palette + 3 * s->light[16 * 256 + i]) | (i ? 0x8000 : 0);
 		phd_new_textures(p);
+		full[0] = full[1] = full[2] = 0;
+		for (i = 0; i < 768; i += 3) {
+			full[0] += s->palette[i] & 63;
+			full[1] += s->palette[i + 1] & 63;
+			full[2] += s->palette[i + 2] & 63;
+		}
+		p->have_fade = 0;
 	}
-	for (i = 0; i < 768; i++) {
-		now[k] += s->shown[i] & 63;
-		full[k] += s->palette[i] & 63;
-		k = k == 2 ? 0 : k + 1;
+	/* The game updates these bytes in place. A pointer match cannot detect fades. */
+	if (p->have_fade && !memcmp(p->shown, s->shown, sizeof(p->shown)))
+		return;
+	memcpy(p->shown, s->shown, sizeof(p->shown));
+	p->have_fade = 1;
+	for (i = 0; i < 768; i += 3) {
+		now[0] += s->shown[i] & 63;
+		now[1] += s->shown[i + 1] & 63;
+		now[2] += s->shown[i + 2] & 63;
 	}
 	p->r = full[0] ? (double)now[0] / full[0] : 1;
 	p->g = full[1] ? (double)now[1] / full[1] : 1;
@@ -436,8 +455,8 @@ static int below(struct phd *p, struct potok *g)
 					return -1;
 				for (y = 0; y < high; y++)
 					for (x = 0; x < wide; x++)
-						t->pixels[y * TILE + x] = 0x8000 | rgb(s->palette + 3 *
-							s->picture[((ty * TILE + y) * s->width + tx * TILE + x) * step]);
+						t->pixels[y * TILE + x] = p->background[
+							s->picture[((ty * TILE + y) * s->width + tx * TILE + x) * step]];
 				t->hash = hash;
 				t->ready = 1;
 				p->n.tiles++;
