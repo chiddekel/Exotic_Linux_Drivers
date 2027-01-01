@@ -5,7 +5,7 @@
     tools/report.py report.json [more.json ...]
     tools/report.py --self-test
 
-The rules were fixed before any measurement on a real card (README.md, "Decision rule").
+The rules were fixed before any measurement on a real card (docs/measuring.md, "Decision rule").
 """
 import json
 import random

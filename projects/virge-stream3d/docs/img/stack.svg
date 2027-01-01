@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" font-family="ui-sans-serif,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-label="Games on top, Potok in the middle, the executor, the driver and the S3 ViRGE card below">
+<rect width="960" height="600" rx="16" fill="#0d1117"/>
+<g fill="none" stroke="#8b949e" stroke-width="2"><path d="M170 112v44M376 112v44M583 112v44M790 112v44"/><path d="M290 300v42M670 300v42M290 408v38M290 512v20"/></g>
+<g fill="#8b949e"><path d="M164 154h12l-6 9zM370 154h12l-6 9zM577 154h12l-6 9zM784 154h12l-6 9zM284 340h12l-6 9zM664 340h12l-6 9zM284 444h12l-6 9z"/></g>
+<g fill="#161b22" stroke="#d29922" stroke-width="1.5"><rect x="80" y="44" width="180" height="68" rx="10"/><rect x="286" y="44" width="180" height="68" rx="10"/><rect x="493" y="44" width="180" height="68" rx="10"/><rect x="700" y="44" width="180" height="68" rx="10"/></g>
+<g text-anchor="middle"><g fill="#f0f6fc" font-size="17" font-weight="600"><text x="170" y="74">3D level</text><text x="376" y="74">Tomb Raider</text><text x="583" y="74">Whiplash</text><text x="790" y="74">Other DOS games</text></g>
+<g fill="#9da7b3" font-size="14"><text x="170" y="96">our own engine</text><text x="376" y="96">its polygons</text><text x="583" y="96">its polygons, CPU</text><text x="790" y="96">finished pictures</text></g></g>
+<rect x="80" y="166" width="800" height="134" rx="14" fill="#2d2308" stroke="#f2cc60" stroke-width="2.5"/>
+<g text-anchor="middle"><text x="480" y="218" fill="#f2cc60" font-size="38" font-weight="700" letter-spacing="8">POTOK</text><text x="480" y="250" fill="#f0f6fc" font-size="18" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">next state = transition(state, links)</text><text x="480" y="279" fill="#d8c58a" font-size="14">no card, no registers, no addresses</text></g>
+<g fill="#161b22" stroke="#58a6ff" stroke-width="1.5"><rect x="80" y="350" width="420" height="58" rx="10"/><rect x="80" y="454" width="420" height="58" rx="10"/></g>
+<rect x="540" y="350" width="340" height="58" rx="10" fill="#161b22" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="6 5"/>
+<rect x="80" y="532" width="420" height="44" rx="10" fill="#0c2d6b" stroke="#58a6ff" stroke-width="1.5"/>
+<g fill="#f0f6fc" font-size="17" font-weight="600"><text x="100" y="376">ViRGE executor</text><text x="100" y="480">vs3d.ko</text><text x="100" y="560">S3 ViRGE, 2 MiB</text><text x="560" y="376">CPU executor</text></g>
+<g fill="#9da7b3" font-size="14"><text x="100" y="396">links become triangles and blits</text><text x="100" y="500">checks, queues and sends by DMA, shows on retrace</text><text x="560" y="396">no card needed, the reference for tests</text></g>
+<text x="250" y="560" fill="#a5c8ff" font-size="14">3D engine, 2D engine, scanout</text>
+<text x="560" y="484" fill="#9da7b3" font-size="14">Another card needs a new executor</text><text x="560" y="505" fill="#9da7b3" font-size="14">and a driver. The games stay as they are.</text>
+</svg>
