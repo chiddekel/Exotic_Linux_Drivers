@@ -41,7 +41,7 @@ POTOK = potok/potok.c potok/virge.c potok/cpu.c potok/relation.c
 # lib/vs3d.c with the software card of tests/card.c instead of /dev/vs3d
 build/card.o: lib/vs3d.c $(HDR)
 	@mkdir -p build
-	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -Dopen=card_open -Dioctl=card_ioctl -c -o $@ lib/vs3d.c
+	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -include tests/card_redirect.h -c -o $@ lib/vs3d.c
 build/potok: tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c $(HDR)
 	$(CC) -std=gnu99 $(CFLAGS) $(WARN) -no-pie -o $@ tests/potok.c tests/card.c tests/model.c engine/phd.c $(POTOK) build/card.o lib/setup.c lib/config.c driver/vs3d_core.c -lm
 
@@ -195,6 +195,11 @@ potoktest: guest emulator-dir build/ptk
 	$(VIRGE_EMULATOR_DIR)/run-test.sh build "./vs3d-potok --shot potok.ppm scene.ptk"
 	./build/ptk --compare build/scene.ptk $(VIRGE_EMULATOR_DIR)/vm-test/out/potok.ppm
 # A game in a window of 86Box, to play. The guest must have it in /games.
+# Measurement only. Rebuild the plugin even if the previous revision is present.
+.PHONY: tombbench
+tombbench: dosemu
+	$(MAKE) tombraider GAME="TOMB TOMB.EXE benchmark"
+
 tombraider: GAME = TOMB TOMB.EXE
 descent2: GAME = D2 D2DEMO.EXE
 velocity: GAME = TV TV.EXE
