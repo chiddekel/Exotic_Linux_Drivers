@@ -460,12 +460,86 @@ static void test_mistakes(void)
 	result(!potok_find("other") && potok_find("cpu") == &potok_cpu, "executors by name");
 }
 
+/* Compare a persistent derived form with independently rebuilt pixels. */
+static int updates(const struct potok_executor *how)
+{
+	static const unsigned char rows[8] = { 0x81, 0x55, 0x01, 0x78, 0xaa, 0xf0, 0, 255 };
+	struct potok *p = potok_open(how, NULL);
+	struct potok_relation init = { 0xf0f0, -1, -1, -1 };
+	int i, k, f, src, ref, bad = 1;
+#ifdef __i386__
+	static const int codes[] = { 0x6a, 0x6a, 0x5a, 0x66, 0xaa, 0xcc };
+#else
+	int codes[256];
+	for (i = 0; i < 256; i++)
+		codes[i] = i;
+#endif
+	if (!p)
+		return -1;
+	for (i = 0; i < POTOK_SIDE * POTOK_SIDE; i++) {
+		input[0][i] = input[2][i] = i * 173 + 59;
+		input[1][i] = i * 311 + 37;
+	}
+	init.a = potok_form(p, input[0]);
+	src = potok_form(p, input[1]);
+	ref = potok_form(p, input[2]);
+	f = potok_derived(p);
+	if (init.a < 0 || src < 0 || ref < 0 || f < 0 ||
+	    !potok_update(p, f, src, 0x6a, rows, 0xffff, 0) || potok_relate(p, f, &init) ||
+	    !potok_update(p, f, -1, 0xcc, rows, 0, 0) ||
+	    !potok_update(p, f, f, 0xaa, rows, 0, 0) ||
+	    !potok_update(p, src, f, 0xaa, rows, 0, 0) ||
+	    !potok_update(p, f, src, 256, rows, 0, 0))
+		goto done;
+	for (k = 0; k < (int)(sizeof(codes) / sizeof(*codes)) + 4; k++) {
+		int code = k < 3 ? 0x6a : k == 3 ? -1 : codes[k - 4];
+
+		if (code < 0) {
+			if (potok_relate(p, f, &init))
+				goto done;
+			memcpy(input[2], input[0], sizeof(input[0]));
+		} else {
+			if (potok_update(p, f, code == 0x5a ? -1 : src, code, rows, 0xf5c1, 0x1e75))
+				goto done;
+			for (i = 0; i < POTOK_SIDE * POTOK_SIDE; i++) {
+				unsigned pat = rows[i / POTOK_SIDE % 8] & (128 >> (i % 8)) ? 0xf5c1 : 0x1e75;
+				unsigned s = input[1][i], d = input[2][i], out = 0, bit;
+				for (bit = 1; bit <= 32768; bit *= 2) {
+					int index = (pat & bit ? 4 : 0) + (s & bit ? 2 : 0) + !!(d & bit);
+					if (code & (1 << index))
+						out |= bit;
+				}
+				input[2][i] = out;
+			}
+		}
+		potok_changed(p, ref);
+		if (potok_begin(p))
+			goto done;
+		cover(p, 0, 0, 0);
+		quad(p, POTOK_FORM, f, 0, 0);
+		quad(p, POTOK_FORM, ref, 128, 0);
+		if (potok_commit(p) || potok_observe(p, a))
+			goto done;
+		for (i = 0; i < POTOK_SIDE; i++)
+			if (memcmp(a + i * POTOK_WIDTH, a + i * POTOK_WIDTH + 128, 128 * sizeof(*a))) {
+				fprintf(stderr, "update %x row %d differs\n", code, i);
+				goto done;
+			}
+	}
+	bad = 0;
+done:
+	potok_close(p);
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
 	test_laws();
 	test_list(argc > 1 ? argv[1] : NULL);
 	test_kept();
 	test_relations();
+	result(!updates(&potok_cpu), "CPU in-place updates");
+	result(!updates(&potok_virge), "ViRGE in-place updates");
 	test_same();
 	test_mistakes();
 	printf("VS3D-RESULT pass=%d fail=%d\n", passed, failed);

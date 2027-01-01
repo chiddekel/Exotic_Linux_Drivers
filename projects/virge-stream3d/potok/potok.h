@@ -130,6 +130,13 @@ int potok_fixed(struct potok *p, const unsigned short *pixels);	/* 320 x `fixed`
 int potok_derived(struct potok *p);
 int potok_relate(struct potok *p, int form, const struct potok_relation *r);
 
+/* Va1.8: one ordered update before begin. D is the initialized derived form itself.
+ * Bit (P << 2 | S << 1 | D) of rop gives the new bit. S may be -1 if unused.
+ * Pattern layout as in potok_relation. Repeated updates are not cache hits.
+ * As with queued relations, discard the context if begin/commit fails. */
+int potok_update(struct potok *p, int form, int src, unsigned rop,
+                 const unsigned char pattern[8], unsigned short one, unsigned short zero);
+
 /* The last state, for POTOK_RECALL in later transitions; before potok_begin(). -1: no state yet, or
  * no room. The executor may have little room for such states: forget them early. */
 int potok_keep(struct potok *p);

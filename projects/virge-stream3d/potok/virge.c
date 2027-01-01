@@ -152,10 +152,26 @@ static const struct relation_plan *plan(struct card *c, unsigned law, int before
 static int relate(void *x, int f, const struct potok_relation *r)
 {
 	struct card *c = x;
-	struct bank *k = find_bank(c, r->a, r->b, 0);
+	struct bank *k;
 	const struct relation_plan *p;
 	int i, in[5], bank = 0;
 
+	/* Only potok_update can pass D == f. Keep the existing surface as D. */
+	if (r->d == f) {
+		struct pending *s;
+
+		if (c->steps >= STEPS)
+			return -1;
+		s = &c->step[c->steps++];
+		s->dst = f;
+		s->src = r->a < 0 ? f : r->a;
+		s->code = (r->law & 3) | ((r->law >> 2) & 12) |
+		          ((r->law >> 4) & 48) | ((r->law >> 6) & 192);
+		s->r = *r;
+		banks_forget(c, f);
+		return 0;
+	}
+	k = find_bank(c, r->a, r->b, 0);
 	p = plan(c, r->law, k ? k->holds : REL_UNKNOWN, r->a >= 0 && r->b >= 0);
 	for (i = 0; i < p->steps; i++)
 		bank |= p->step[i].dst == REL_C || p->step[i].src == REL_C;

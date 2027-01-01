@@ -6,7 +6,7 @@
 enum { BATCH = 16 };	/* fits into the first cache of a Pentium */
 
 struct made {		/* a derived form, and from which versions of the others it was computed */
-	int derived, valid;
+	int derived, valid, initialized;
 	struct potok_relation r;
 	unsigned a, b, d;
 };
@@ -81,7 +81,7 @@ int potok_derived(struct potok *p)
 		p->forms = form + 1;
 	if (form >= 0) {
 		p->made[form].derived = 1;
-		p->made[form].valid = 0;
+		p->made[form].valid = p->made[form].initialized = 0;
 	}
 	return form;
 }
@@ -122,8 +122,39 @@ int potok_relate(struct potok *p, int form, const struct potok_relation *r)
 		return -1;
 	m->r = *r;
 	m->a = version[0], m->b = version[1], m->d = version[2];
-	m->valid = 1;
+	m->valid = m->initialized = 1;
 	p->version[form]++;
+	p->relations++;
+	return 0;
+}
+
+int potok_update(struct potok *p, int form, int src, unsigned rop,
+                 const unsigned char pattern[8], unsigned short one, unsigned short zero)
+{
+	struct potok_relation r = { 0 };
+	unsigned lo = rop & 15, hi = rop >> 4;
+
+	if (!p || !pattern || rop > 255 || form < 0 || form >= p->forms ||
+	    !p->made[form].initialized || src < -1 || src >= p->forms || src == form)
+		return -1;
+	if (src >= 0 && p->made[src].derived && !p->made[src].initialized)
+		return -1;
+	/* Expand P,S,D into P,A,B,D by duplicating each pair across B. */
+	r.law = ((lo & 3) | ((lo & 12) << 2) | ((hi & 3) << 8) | ((hi & 12) << 10));
+	r.law |= r.law << 2;
+	if (src < 0 && depends(r.law, 4))
+		return -1;
+	r.a = src;
+	r.b = -1;
+	r.d = form;
+	memcpy(r.pattern, pattern, sizeof(r.pattern));
+	r.one = one;
+	r.zero = zero;
+	if (p->how->relate(p->x, form, &r))
+		return -1;
+	p->made[form].valid = 0;
+	p->version[form]++;
+	p->dirty = 1;
 	p->relations++;
 	return 0;
 }
